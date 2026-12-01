@@ -200,6 +200,10 @@ class BlockchainBackend
     SLOT(QVariantMap getClaimableVouchers())
     SLOT(QVariantMap generateConfig(QString outputPath, QStringList initialPeers, int netPort, int blendPort, QString httpAddr, QString externalAddress, bool noPublicIpCheck, int deploymentMode, QString deploymentConfigPath, bool newNode))
     SLOT(QVariantMap getNotes(QString walletAddressHex, QString optionalTipHex))
+    // Bridge to LEZ: an amount-based deposit (the node picks the notes and the fee),
+    // and the channel's on-chain state, to check a channel exists on this network.
+    SLOT(QVariantMap channelDeposit(QString channelIdHex, QString fundingPublicKeyHex, QString amount, QString metadataBase58))
+    SLOT(QVariantMap getChannelState(QString channelIdHex))
     SLOT(QVariantMap channelDepositWithNotes(QString channelIdHex, QStringList inputNoteIdHexes, QString metadataBase58, QString changePublicKeyHex, QStringList fundingPublicKeyHexes, QString maxTxFee, QString optionalTipHex))
     // A stop the user asked for was refused. Deliberately a signal, not a state:
     // the node is still running and still catching up, so the status must keep

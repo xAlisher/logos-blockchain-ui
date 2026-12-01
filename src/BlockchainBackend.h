@@ -103,6 +103,9 @@ public slots:
                                     QStringList fundingPublicKeyHexes,
                                     QString maxTxFee,
                                     QString optionalTipHex) override;
+    QVariantMap channelDeposit(QString channelIdHex, QString fundingPublicKeyHex,
+                               QString amount, QString metadataBase58) override;
+    QVariantMap getChannelState(QString channelIdHex) override;
     QVariantMap powStartMining() override;
     QVariantMap powStopMining() override;
     QVariantMap powClaimableRewards() override;

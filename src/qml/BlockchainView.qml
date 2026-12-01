@@ -889,6 +889,7 @@ Rectangle {
                     accountRows: root.backend ? root.backend.accountRows : []
                     nodeRunning: opPage.nodeRunning
                     lezChannelId: root.backend ? root.backend.lezChannelId : ""
+                    backend: root.backend
 
                     onRefreshAccountsRequested: if (root.backend) root.backend.refreshAccounts()
 

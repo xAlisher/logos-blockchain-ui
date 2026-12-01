@@ -22,6 +22,7 @@ RowLayout {
     // The LEZ channel a deposit can be pre-filled with, or empty when this
     // build carries none.
     property string lezChannelId: ""
+    property var backend: null
 
     // ---- Requests out (the host orchestrates these) ----
     signal refreshAccountsRequested()
@@ -85,6 +86,8 @@ RowLayout {
                 nodeRunning: root.nodeRunning
                 nodeOffReason: root.nodeOffReason
                 accountRows: root.accountRows
+                backend: root.backend
+                lezChannelPreset: root.lezChannelId
                 onTransferRequested: (fromKeyHex, toKeyHex, amount) =>
                     root.transferRequested(fromKeyHex, toKeyHex, amount)
                 onCopyToClipboard: (text) => root.copyToClipboard(text)

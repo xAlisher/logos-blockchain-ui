@@ -24,6 +24,89 @@ ColumnLayout {
 
     signal transferRequested(string fromKeyHex, string toKeyHex, string amount)
 
+    // --- Bridge to LEZ ---
+    // The backend replica, for the deposit and the channel check, and this build's
+    // LEZ channel preset (metadata lez_channel_id), to compare with the wallet's.
+    property var backend: null
+    property string lezChannelPreset: ""
+    readonly property bool toLez: toTabs.currentIndex === 1
+    // What the LEZ wallet answered to lez.deposit_target: account_id, deposit_code,
+    // channel_id, … ; null until it answers.
+    property var lezTarget: null
+    property string lezNote: ""
+    // "", "checking", "ok", "missing", or "error"
+    property string channelCheck: ""
+    property string channelCheckDetail: ""
+    property bool reviewing: false
+    property bool bridging: false
+    readonly property string lezChannel: lezTarget ? String(lezTarget.channel_id || "").toLowerCase() : ""
+    readonly property bool channelDiffersFromPreset: lezChannel.length > 0
+        && lezChannelPreset.length > 0 && lezChannel !== lezChannelPreset.toLowerCase()
+
+    function chooseLezAccount() {
+        root.lezNote = ""
+        if (typeof logos === "undefined" || !logos.request) {
+            root.lezNote = qsTr("This Basecamp can't ask other apps (no intents).")
+            return
+        }
+        logos.request("lez.deposit_target", {}, function (res) {
+            const data = res && res.ok ? res.data : null
+            if (data && /^[1-9A-HJ-NP-Za-km-z]+$/.test(String(data.deposit_code || ""))
+                    && /^[0-9a-fA-F]{64}$/.test(String(data.channel_id || ""))) {
+                root.lezTarget = data
+                root.reviewing = false
+                root.checkChannel(String(data.channel_id))
+            } else if (res && !res.ok && res.error === "unavailable") {
+                root.lezNote = qsTr("No LEZ wallet is installed to choose an account. Install LEZ Wallet from Package Manager, then try again.")
+            } else if (res && !res.ok && res.error === "cancelled") {
+                root.lezNote = qsTr("Cancelled in the LEZ wallet.")
+            } else {
+                root.lezNote = qsTr("The LEZ wallet didn't return an account. %1").arg(res && res.error ? res.error : "")
+            }
+        })
+    }
+
+    // Does the channel exist on the network this node follows? A wallet on another
+    // network names a channel this chain has never seen.
+    function checkChannel(channelHex) {
+        root.channelCheck = ""
+        root.channelCheckDetail = ""
+        if (!root.backend) return
+        root.channelCheck = "checking"
+        logos.watch(root.backend.getChannelState(channelHex),
+            function (result) {
+                if (result.success && result.value && String(result.value) !== "null") {
+                    root.channelCheck = "ok"
+                } else if (result.success) {
+                    root.channelCheck = "missing"
+                } else {
+                    root.channelCheck = "error"
+                    root.channelCheckDetail = String(result.error || "")
+                }
+            },
+            function (error) { root.channelCheck = "error"; root.channelCheckDetail = String(error) })
+    }
+
+    function bridge() {
+        if (!root.backend || !root.lezTarget) return
+        root.bridging = true
+        logos.watch(root.backend.channelDeposit(root.lezChannel,
+                                                String(transferFromCombo.currentValue || "").trim(),
+                                                Units.normalizeInput(transferAmountField.text),
+                                                String(root.lezTarget.deposit_code)),
+            function (result) {
+                root.bridging = false
+                root.reviewing = false
+                if (result.success) root.setTransferHash(String(result.value))
+                else root.setTransferError(String(result.error || qsTr("The deposit failed.")))
+            },
+            function (error) {
+                root.bridging = false
+                root.reviewing = false
+                root.setTransferError(String(error))
+            })
+    }
+
     // The account to send from, as picked; nothing until the user picks.
     property string fromAddress: ""
     signal copyToClipboard(string text)
@@ -108,10 +191,78 @@ ColumnLayout {
 
         FieldLabel { text: qsTr("To"); Layout.topMargin: Theme.spacing.small }
 
+        LogosTabBar {
+            id: toTabs
+            objectName: "transferToKind"
+            Layout.fillWidth: true
+            enabled: !root.reviewing && !root.bridging
+            onCurrentIndexChanged: { root.reviewing = false; root.resultHash = ""; root.resultError = "" }
+            LogosTabButton { objectName: "transferToAddress"; text: qsTr("Logos Blockchain account") }
+            LogosTabButton { objectName: "transferToLez"; text: qsTr("LEZ account (bridge)") }
+        }
+
         LogosTextField {
             id: transferToField
+            visible: !root.toLez
             Layout.fillWidth: true
             placeholderText: qsTr("Recipient key — 64 hex characters")
+        }
+
+        // Bridge: the LEZ wallet picks the account and answers with its deposit
+        // code and channel, so nothing is copied by hand.
+        ColumnLayout {
+            visible: root.toLez
+            Layout.fillWidth: true
+            spacing: Theme.spacing.small
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spacing.small
+                LogosText {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: Theme.typography.secondaryText
+                    color: root.lezTarget ? Theme.palette.text : Theme.palette.textSecondary
+                    text: root.lezTarget
+                          ? qsTr("LEZ account %1").arg(String(root.lezTarget.account_id || ""))
+                          : qsTr("Pick the account in your LEZ wallet. It answers with the account's deposit code and channel.")
+                }
+                LogosButton {
+                    objectName: "chooseLezAccount"
+                    text: root.lezTarget ? qsTr("Change") : qsTr("Choose LEZ account")
+                    enabled: !root.reviewing && !root.bridging
+                    onClicked: root.chooseLezAccount()
+                }
+            }
+
+            LogosText {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                wrapMode: Text.WordWrap
+                font.pixelSize: Theme.typography.secondaryText
+                color: Theme.palette.error
+                text: root.lezNote
+            }
+
+            LogosText {
+                Layout.fillWidth: true
+                visible: root.lezTarget !== null
+                wrapMode: Text.WrapAnywhere
+                font.pixelSize: Theme.typography.secondaryText
+                color: root.channelCheck === "ok" ? Theme.palette.textSecondary : Theme.palette.error
+                text: {
+                    const ch = root.lezChannel.slice(0, 8) + "…" + root.lezChannel.slice(-4)
+                    if (root.channelCheck === "checking") return qsTr("Checking channel %1 on this network…").arg(ch)
+                    if (root.channelCheck === "ok")
+                        return qsTr("Channel %1 found on this network.").arg(ch)
+                               + (root.channelDiffersFromPreset ? " " + qsTr("(Not this build's LEZ testnet preset; the wallet's sequencer reads it, so it is used.)") : "")
+                    if (root.channelCheck === "missing")
+                        return qsTr("Channel %1 doesn't exist on the network this node follows. Is the LEZ wallet set to the same network (testnet)?").arg(ch)
+                    if (root.channelCheck === "error")
+                        return qsTr("Couldn't check channel %1: %2").arg(ch).arg(root.channelCheckDetail)
+                    return ""
+                }
+            }
         }
 
         RowLayout {
@@ -152,7 +303,24 @@ ColumnLayout {
             spacing: Theme.spacing.small
 
             LogosButton {
+                id: reviewBridgeButton
+                objectName: "reviewBridge"
+                visible: root.toLez && !root.reviewing
+                Layout.alignment: Qt.AlignTop
+                text: qsTr("Review bridge")
+                // A missing channel is a wrong network: the deposit would go nowhere.
+                enabled: root.nodeRunning
+                         && String(transferFromCombo.currentValue || "").trim().length > 0
+                         && root.lezTarget !== null
+                         && root.channelCheck !== "missing"
+                         && root.amountLepta.length > 0
+                         && !root.overBalance
+                onClicked: { root.resultHash = ""; root.resultError = ""; root.reviewing = true }
+            }
+
+            LogosButton {
                 id: transferButton
+                visible: !root.toLez
                 Layout.alignment: Qt.AlignTop
                 text: qsTr("Send")
                 // A transfer needs a node to build and submit it. Without one
@@ -171,6 +339,78 @@ ColumnLayout {
 
         }
 
+        LogosFrame {
+            objectName: "bridgeReview"
+            visible: root.toLez && root.reviewing && root.lezTarget !== null
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spacing.medium
+            padding: Theme.spacing.medium
+            backgroundColor: Theme.palette.surfaceRecessed
+            borderColor: "transparent"
+            radius: Theme.spacing.radiusMedium
+
+            contentItem: ColumnLayout {
+                spacing: Theme.spacing.small
+
+                LogosText {
+                    text: qsTr("Bridge to LEZ")
+                    font.weight: Theme.typography.weightBold
+                    color: Theme.palette.text
+                }
+                Repeater {
+                    model: root.lezTarget ? [
+                        [qsTr("From"), String(transferFromCombo.currentValue || "")],
+                        [qsTr("Amount"), Units.normalizeInput(transferAmountField.text) + " " + Units.SYMBOL],
+                        [qsTr("To LEZ account"), String(root.lezTarget.account_id || "")],
+                        [qsTr("Deposit code"), String(root.lezTarget.deposit_code || "")],
+                        [qsTr("Channel"), root.lezChannel]
+                    ] : []
+                    delegate: ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 0
+                        LogosText {
+                            text: modelData[0]
+                            font.pixelSize: Theme.typography.secondaryText
+                            color: Theme.palette.textSecondary
+                        }
+                        LogosSelectableText {
+                            Layout.fillWidth: true
+                            text: modelData[1]
+                            wrapMode: TextEdit.WrapAnywhere
+                            font.family: Theme.typography.mono
+                            font.pixelSize: Theme.typography.secondaryText
+                            color: Theme.palette.text
+                        }
+                    }
+                }
+                LogosText {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: Theme.typography.secondaryText
+                    color: Theme.palette.textSecondary
+                    text: qsTr("The node picks the notes and the fee; change returns to the From account. The tokens reach the LEZ account once the Logos Blockchain finalizes the deposit, about 10 hours. A deposit can't be undone.")
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spacing.small
+                    Item { Layout.fillWidth: true }
+                    LogosButton {
+                        objectName: "bridgeBack"
+                        text: qsTr("Back")
+                        enabled: !root.bridging
+                        onClicked: root.reviewing = false
+                    }
+                    LogosButton {
+                        objectName: "bridgeConfirm"
+                        text: root.bridging ? qsTr("Depositing…") : qsTr("Confirm & bridge")
+                        enabled: !root.bridging && root.nodeRunning
+                        onClicked: root.bridge()
+                    }
+                }
+            }
+        }
+
         LogosNotice {
             Layout.fillWidth: true
             Layout.topMargin: Theme.spacing.medium
@@ -178,7 +418,8 @@ ColumnLayout {
             readonly property bool sent: root.resultHash.length > 0
 
             severity: sent ? LogosNotice.Success : LogosNotice.Error
-            title: sent ? qsTr("Transaction sent") : qsTr("Transfer failed")
+            title: sent ? (root.toLez ? qsTr("Deposit submitted. It reaches LEZ after finality (about 10 h).") : qsTr("Transaction sent"))
+                        : (root.toLez ? qsTr("Bridge failed") : qsTr("Transfer failed"))
             message: sent ? root.resultHash : root.resultError
             shown: sent || root.resultError.length > 0
             closable: false

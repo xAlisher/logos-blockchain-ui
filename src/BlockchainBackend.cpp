@@ -3652,6 +3652,44 @@ QVariantMap BlockchainBackend::channelDepositWithNotes(
         args)));
 }
 
+QVariantMap BlockchainBackend::channelDeposit(
+    QString channelIdHex, QString fundingPublicKeyHex, QString amount, QString metadataBase58)
+{
+    if (!m_blockchainClient)
+        return result::toVariantMap(result::err(QStringLiteral("Module not initialized.")));
+
+    // A bridge deposit is credited only to the account its metadata names, so
+    // unlike a plain channel deposit the metadata is required here.
+    if (metadataBase58.trimmed().isEmpty())
+        return result::toVariantMap(result::err(QStringLiteral("The deposit code is missing.")));
+    bool ok = false;
+    const QByteArray bytes = decodeBase58(metadataBase58, &ok);
+    if (!ok)
+        return result::toVariantMap(result::err(QStringLiteral("Invalid base58 deposit code.")));
+    const QString metadataHex = QString::fromLatin1(bytes.toHex());
+
+    // Canonical tokens from the view; the module takes lepta.
+    QString amountLepta;
+    QString amountError;
+    if (!leptaFromToken(amount, &amountLepta, &amountError))
+        return result::toVariantMap(result::err(amountError));
+
+    return result::toVariantMap(result::toLogosResult(m_blockchainClient->invokeRemoteMethod(
+        BLOCKCHAIN_MODULE_NAME, QStringLiteral("channel_deposit"),
+        channelIdHex.trimmed().toLower(), fundingPublicKeyHex.trimmed().toLower(),
+        amountLepta, metadataHex, QString())));
+}
+
+QVariantMap BlockchainBackend::getChannelState(QString channelIdHex)
+{
+    if (!m_blockchainClient)
+        return result::toVariantMap(result::err(QStringLiteral("Module not initialized.")));
+
+    return result::toVariantMap(result::toLogosResult(m_blockchainClient->invokeRemoteMethod(
+        BLOCKCHAIN_MODULE_NAME, QStringLiteral("get_channel_state"),
+        channelIdHex.trimmed().toLower())));
+}
+
 void BlockchainBackend::clearBlocks()
 {
     m_blockModel->clear();
