@@ -64,7 +64,9 @@ RowLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
         padding: Theme.spacing.large
-        backgroundColor: Theme.palette.surfaceRaised
+        // Transfer draws its fields on their own panels, as the LEZ wallet's Send
+        // does, so it sits on the page background instead of this surface.
+        backgroundColor: walletStack.currentIndex === 1 ? "transparent" : Theme.palette.surfaceRaised
         borderColor: "transparent"
         radius: Theme.spacing.radiusLarge
 

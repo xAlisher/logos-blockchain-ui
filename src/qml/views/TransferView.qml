@@ -146,13 +146,42 @@ ColumnLayout {
         reasonSeverity: root.nodeOffSeverity
     }
 
-    // No container of its own — WalletView provides the page surface. The form's
-    // rows sit directly in the root layout.
+    // The LEZ wallet's Send pattern: a pill switcher for where the tokens go, a line
+    // on what that means, then From, To and Amount each on its own panel. Centred
+    // and capped so the form doesn't stretch across a wide window.
     ColumnLayout {
         Layout.fillWidth: true
-        spacing: Theme.spacing.small
+        Layout.maximumWidth: 560
+        Layout.alignment: Qt.AlignHCenter
+        spacing: Theme.spacing.medium
 
-        FieldLabel { text: qsTr("From") }
+        PillTabBar {
+            id: toTabs
+            objectName: "transferToKind"
+            Layout.fillWidth: true
+            spacing: Theme.spacing.small
+            enabled: !root.reviewing && !root.bridging
+            onCurrentIndexChanged: { root.reviewing = false; root.resultHash = ""; root.resultError = "" }
+            PillTabButton { objectName: "transferToAddress"; text: qsTr("Blockchain account") }
+            PillTabButton { objectName: "transferToLez"; text: qsTr("LEZ account (bridge)") }
+        }
+
+        LogosText {
+            objectName: "transferToKindDescription"
+            Layout.fillWidth: true
+            Layout.bottomMargin: Theme.spacing.medium
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            color: Theme.palette.textSecondary
+            font.pixelSize: Theme.typography.secondaryText
+            text: root.toLez
+                  ? qsTr("Moves tokens to your account on LEZ. They arrive once the Logos Blockchain finalizes the deposit, about 10 hours.")
+                  : qsTr("Sends tokens to another Logos Blockchain account. Both keys and the amount are visible on chain.")
+        }
+
+        FieldBlock {
+        label: qsTr("From")
+        labelPixelSize: toTabs.font.pixelSize
 
         AccountComboBox {
             id: transferFromCombo
@@ -161,11 +190,11 @@ ColumnLayout {
             implicitHeight: 40
             background: Rectangle {
                 radius: Theme.spacing.radiusSmall
-                color: Theme.palette.backgroundSecondary
+                color: Theme.palette.backgroundInset
                 border.width: 1
                 border.color: transferFromCombo.activeFocus
                               ? Theme.palette.overlayOrange
-                              : Theme.palette.backgroundElevated
+                              : "transparent"
             }
             model: root.accountRows
             address: root.fromAddress
@@ -189,23 +218,18 @@ ColumnLayout {
             }
         }
 
-        FieldLabel { text: qsTr("To"); Layout.topMargin: Theme.spacing.small }
-
-        LogosTabBar {
-            id: toTabs
-            objectName: "transferToKind"
-            Layout.fillWidth: true
-            enabled: !root.reviewing && !root.bridging
-            onCurrentIndexChanged: { root.reviewing = false; root.resultHash = ""; root.resultError = "" }
-            LogosTabButton { objectName: "transferToAddress"; text: qsTr("Logos Blockchain account") }
-            LogosTabButton { objectName: "transferToLez"; text: qsTr("LEZ account (bridge)") }
         }
+
+        FieldBlock {
+        label: qsTr("To")
+        labelPixelSize: toTabs.font.pixelSize
 
         LogosTextField {
             id: transferToField
             visible: !root.toLez
             Layout.fillWidth: true
-            placeholderText: qsTr("Recipient key — 64 hex characters")
+            placeholderText: qsTr("Recipient key, 64 hex characters")
+            Component.onCompleted: if (backgroundItem) backgroundItem.color = Theme.palette.backgroundInset
         }
 
         // Bridge: the LEZ wallet picks the account and answers with its deposit
@@ -265,27 +289,42 @@ ColumnLayout {
             }
         }
 
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.spacing.small
-            FieldLabel { text: qsTr("Amount (%1)").arg(Units.SYMBOL) }
-            LogosText {
-                Layout.alignment: Qt.AlignRight
-                visible: text.length > 0
-                text: Units.format(root.fromBalance).length > 0
-                      ? qsTr("Available: %1").arg(Units.format(root.fromBalance)) : ""
-                font.pixelSize: Theme.typography.secondaryText
-                color: Theme.palette.textSecondary
-            }
         }
+
+        FieldBlock {
+        label: qsTr("Amount")
+        labelPixelSize: toTabs.font.pixelSize
 
         LogosTextField {
             id: transferAmountField
+            objectName: "transferAmount"
             Layout.fillWidth: true
-            placeholderText: qsTr("0.00")
+            rightPadding: unitLabel.width + 24
+            placeholderText: "0" + Qt.locale().decimalPoint + "00"
             validator: RegularExpressionValidator {
                 regularExpression: Units.inputRegExp(Qt.locale())
             }
+            Component.onCompleted: if (backgroundItem) backgroundItem.color = Theme.palette.backgroundInset
+
+            LogosText {
+                id: unitLabel
+                anchors.right: parent.right
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                text: Units.SYMBOL
+                font.pixelSize: Theme.typography.secondaryText
+                color: Theme.palette.text
+            }
+        }
+
+        LogosText {
+            Layout.fillWidth: true
+            visible: Units.format(root.fromBalance).length > 0
+            textFormat: Text.StyledText
+            text: qsTr("<font color=\"%1\">%2</font> available")
+                  .arg(Theme.palette.primary).arg(Units.format(root.fromBalance))
+            font.pixelSize: Theme.typography.secondaryText
+            color: Theme.palette.textSecondary
         }
 
         LogosText {
@@ -296,16 +335,17 @@ ColumnLayout {
             color: Theme.palette.error
             wrapMode: Text.WordWrap
         }
+        }
 
         RowLayout {
             Layout.fillWidth: true
-            Layout.topMargin: Theme.spacing.medium
             spacing: Theme.spacing.small
 
             LogosButton {
                 id: reviewBridgeButton
                 objectName: "reviewBridge"
                 visible: root.toLez && !root.reviewing
+                Layout.fillWidth: true
                 Layout.alignment: Qt.AlignTop
                 text: qsTr("Review bridge")
                 // A missing channel is a wrong network: the deposit would go nowhere.
@@ -320,7 +360,9 @@ ColumnLayout {
 
             LogosButton {
                 id: transferButton
+                objectName: "transferSend"
                 visible: !root.toLez
+                Layout.fillWidth: true
                 Layout.alignment: Qt.AlignTop
                 text: qsTr("Send")
                 // A transfer needs a node to build and submit it. Without one
