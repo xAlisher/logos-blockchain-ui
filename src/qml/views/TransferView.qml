@@ -154,9 +154,12 @@ ColumnLayout {
     // on what that means, then From, To and Amount each on its own panel. Centred
     // and capped so the form doesn't stretch across a wide window.
     ColumnLayout {
-        // A preferred width, not fillWidth + maximumWidth: a filling item is laid
-        // out from the left edge, so the cap alone leaves the form off-centre.
+        // At most 560 wide and centred. fillWidth must be off explicitly: a nested
+        // layout fills by default when its children do, and a filling item is laid
+        // out across the whole column (or from its left edge when capped).
+        Layout.fillWidth: false
         Layout.preferredWidth: Math.min(560, root.width)
+        Layout.maximumWidth: 560
         Layout.alignment: Qt.AlignHCenter
         spacing: Theme.spacing.medium
 
