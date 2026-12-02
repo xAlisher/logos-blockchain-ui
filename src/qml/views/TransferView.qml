@@ -388,6 +388,7 @@ ColumnLayout {
                 objectName: "reviewBridge"
                 visible: root.toLez && !root.reviewing
                 Layout.fillWidth: true
+                variant: LogosButton.Variant.Primary
                 Layout.alignment: Qt.AlignTop
                 text: qsTr("Review bridge")
                 // A missing channel is a wrong network: the deposit would go nowhere.
@@ -405,6 +406,7 @@ ColumnLayout {
                 objectName: "transferSend"
                 visible: !root.toLez
                 Layout.fillWidth: true
+                variant: LogosButton.Variant.Primary
                 Layout.alignment: Qt.AlignTop
                 text: qsTr("Send")
                 // A transfer needs a node to build and submit it. Without one
@@ -511,22 +513,44 @@ ColumnLayout {
         }
 
         LogosNotice {
+            id: resultNotice
             Layout.fillWidth: true
             Layout.topMargin: Theme.spacing.medium
 
             readonly property bool sent: root.resultHash.length > 0
 
+            // The hash sits in the actions row with its copy button beside it, so
+            // the notice's own message line is hidden when there is no message.
+            Binding {
+                target: resultNotice.messageItem
+                property: "visible"
+                value: resultNotice.message.length > 0
+            }
+
             severity: sent ? LogosNotice.Success : LogosNotice.Error
             title: sent ? (root.toLez ? qsTr("Deposit submitted. It reaches LEZ after finality (about 10 h).") : qsTr("Transaction sent"))
                         : (root.toLez ? qsTr("Bridge failed") : qsTr("Transfer failed"))
-            message: sent ? root.resultHash : root.resultError
+            message: sent ? "" : root.resultError
             shown: sent || root.resultError.length > 0
             closable: false
 
             actions: [
-                LogosCopyButton {
+                Row {
                     visible: root.resultHash.length > 0
-                    value: root.resultHash
+                    spacing: Theme.spacing.small
+                    LogosSelectableText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        // Room for the copy button and the notice's icon and padding.
+                        width: Math.min(implicitWidth, Math.max(0, resultNotice.width - 120))
+                        text: root.resultHash
+                        wrapMode: TextEdit.WrapAnywhere
+                        color: Theme.palette.textSecondary
+                        font.pixelSize: Theme.typography.secondaryText
+                    }
+                    LogosCopyButton {
+                        anchors.verticalCenter: parent.verticalCenter
+                        value: root.resultHash
+                    }
                 }
             ]
         }
