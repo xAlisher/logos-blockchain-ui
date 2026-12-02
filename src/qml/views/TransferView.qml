@@ -129,6 +129,10 @@ ColumnLayout {
     property string resultHash: ""
     property string resultError: ""
 
+    function shortKey(key) {
+        return key.length > 16 ? key.slice(0, 8) + "…" + key.slice(-6) : key
+    }
+
     function setTransferHash(hash) {
         root.resultHash = hash
         root.resultError = ""
@@ -150,8 +154,9 @@ ColumnLayout {
     // on what that means, then From, To and Amount each on its own panel. Centred
     // and capped so the form doesn't stretch across a wide window.
     ColumnLayout {
-        Layout.fillWidth: true
-        Layout.maximumWidth: 560
+        // A preferred width, not fillWidth + maximumWidth: a filling item is laid
+        // out from the left edge, so the cap alone leaves the form off-centre.
+        Layout.preferredWidth: Math.min(560, root.width)
         Layout.alignment: Qt.AlignHCenter
         spacing: Theme.spacing.medium
 
@@ -209,11 +214,13 @@ ColumnLayout {
                 implicitHeight: Math.max(
                     36, implicitContentHeight + topPadding + bottomPadding)
                 highlighted: transferFromCombo.highlightedIndex === index
+                // A shortened key, so the balance on the right always has room;
+                // an account with nothing reads 0 rather than blank.
                 contentItem: AccountSummary {
                     keyName: modelData.name || ""
                     roleLabel: modelData.roleLabel || ""
-                    address: modelData.address || ""
-                    balance: modelData.balance || ""
+                    address: root.shortKey(modelData.address || "")
+                    balance: modelData.balance || "0"
                 }
             }
         }
