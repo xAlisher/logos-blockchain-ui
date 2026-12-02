@@ -6,7 +6,7 @@ import Logos.Controls
 
 import "../controls"
 
-// Wallet section: Accounts, Transfer and Channel Deposit behind a left menu.
+// Wallet section: Accounts, Transfer, Bridge and Channel Deposit behind a left menu.
 RowLayout {
     id: root
 
@@ -55,6 +55,7 @@ RowLayout {
             // rather than being unreachable, same as the tabs above.
             { label: qsTr("Accounts"), icon: "" },
             { label: qsTr("Transfer"), icon: "" },
+            { label: qsTr("Bridge"), icon: "" },
             { label: qsTr("Channel Deposit"), icon: "" }
         ]
         nodeRunning: root.nodeRunning
@@ -68,7 +69,8 @@ RowLayout {
         padding: Theme.spacing.large
         // Transfer draws its fields on their own panels, as the LEZ wallet's Send
         // does, so it sits on the page background instead of this surface.
-        backgroundColor: walletStack.currentIndex === 1 ? "transparent" : Theme.palette.surfaceRaised
+        backgroundColor: walletStack.currentIndex === 1 || walletStack.currentIndex === 2
+                         ? "transparent" : Theme.palette.surfaceRaised
         borderColor: "transparent"
         radius: Theme.spacing.radiusLarge
 
@@ -91,10 +93,22 @@ RowLayout {
                 nodeOffReason: root.nodeOffReason
                 accountRows: root.accountRows
                 accountBalances: root.accountBalances
-                backend: root.backend
-                lezChannelPreset: root.lezChannelId
                 onTransferRequested: (fromKeyHex, toKeyHex, amount) =>
                     root.transferRequested(fromKeyHex, toKeyHex, amount)
+                onCopyToClipboard: (text) => root.copyToClipboard(text)
+            }
+
+            // Bridge to LEZ, apart from Transfer: its own flow (an intent, a deposit,
+            // about 10 hours to finality), with room for the way back later.
+            BridgeView {
+                id: bridgeView
+                nodeOffSeverity: root.nodeOffSeverity
+                nodeRunning: root.nodeRunning
+                nodeOffReason: root.nodeOffReason
+                accountRows: root.accountRows
+                accountBalances: root.accountBalances
+                backend: root.backend
+                lezChannelPreset: root.lezChannelId
                 onCopyToClipboard: (text) => root.copyToClipboard(text)
             }
 
