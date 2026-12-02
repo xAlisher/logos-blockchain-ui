@@ -108,24 +108,99 @@ ColumnLayout {
             function (error) { root.channelCheck = "error"; root.channelCheckDetail = String(error) })
     }
 
+    // --- Bridging with whole notes ---
+    // The amount-based deposit splits a note and deposits the new one in the same
+    // tx, and leaders never include that shape (logos-blockchain#4337). So deposit
+    // whole notes instead: use a note worth exactly the amount, or make one first
+    // with a transfer to yourself and deposit it once it is in a block.
+    property string bridgeStep: ""      // what the dialog says while bridging
+    property string splitHash: ""       // the transfer that made the exact note
+    property int notePolls: 0
+    readonly property string bridgeMaxFee: "0.001"   // TestToken; fees run ~0.00001
+
+    function bridgeFail(message) {
+        noteWaitTimer.stop()
+        root.bridging = false
+        root.reviewing = false
+        root.bridgeStep = ""
+        root.setTransferError(message)
+    }
+
     function bridge() {
         if (!root.backend || !root.lezTarget) return
         root.bridging = true
-        logos.watch(root.backend.channelDeposit(root.lezChannel,
-                                                String(transferFromCombo.currentValue || "").trim(),
-                                                Units.normalizeInput(transferAmountField.text),
-                                                String(root.lezTarget.deposit_code)),
+        root.splitHash = ""
+        root.notePolls = 0
+        root.bridgeStep = qsTr("Looking for a note of exactly %1…").arg(Units.format(root.amountLepta))
+        root.findExactNote(true)
+    }
+
+    // Reads the account's notes and deposits one worth exactly the amount. With
+    // none, either makes one (first look) or keeps waiting for the split to land.
+    function findExactNote(firstLook) {
+        const from = String(transferFromCombo.currentValue || "").trim()
+        logos.watch(root.backend.getNotes(from, ""),
+            function (result) {
+                if (!root.bridging) return
+                if (!result.success) {
+                    root.bridgeFail(String(result.error || qsTr("Couldn't read this account's notes.")))
+                    return
+                }
+                let notes = []
+                try { notes = JSON.parse(String(result.value)).notes || [] } catch (e) { notes = [] }
+                const exact = notes.find(n => String(n.value) === root.amountLepta)
+                if (exact) {
+                    root.depositNote(String(exact.id))
+                } else if (firstLook) {
+                    root.splitExactNote(from)
+                } else if (++root.notePolls >= 60) {
+                    root.bridgeFail(qsTr("The exact note didn't reach a block within 10 minutes (transfer %1). Nothing was deposited; try again later.").arg(root.splitHash))
+                } else {
+                    noteWaitTimer.start()
+                }
+            },
+            function (error) { root.bridgeFail(String(error)) })
+    }
+
+    // Step 1 of 2: a transfer to yourself that leaves a note of exactly the amount.
+    function splitExactNote(from) {
+        root.bridgeStep = qsTr("Step 1 of 2: making a note of exactly %1…").arg(Units.format(root.amountLepta))
+        logos.watch(root.backend.transferFunds(from, from, Units.normalizeInput(transferAmountField.text)),
+            function (result) {
+                if (!root.bridging) return
+                if (!result.success) {
+                    root.bridgeFail(String(result.error || qsTr("Couldn't prepare the exact amount.")))
+                    return
+                }
+                root.splitHash = String(result.value)
+                root.bridgeStep = qsTr("Step 1 of 2: waiting for that note to reach a block (usually a minute or two)…")
+                noteWaitTimer.start()
+            },
+            function (error) { root.bridgeFail(String(error)) })
+    }
+
+    // Step 2 of 2 (or the only step): deposit the whole note into the channel.
+    function depositNote(noteId) {
+        const from = String(transferFromCombo.currentValue || "").trim()
+        root.bridgeStep = root.splitHash.length > 0 ? qsTr("Step 2 of 2: depositing…") : qsTr("Depositing…")
+        logos.watch(root.backend.channelDepositWithNotes(root.lezChannel, [noteId],
+                                                         String(root.lezTarget.deposit_code),
+                                                         from, [from], root.bridgeMaxFee, ""),
             function (result) {
                 root.bridging = false
                 root.reviewing = false
+                root.bridgeStep = ""
                 if (result.success) root.setTransferHash(String(result.value))
                 else root.setTransferError(String(result.error || qsTr("The deposit failed.")))
             },
-            function (error) {
-                root.bridging = false
-                root.reviewing = false
-                root.setTransferError(String(error))
-            })
+            function (error) { root.bridgeFail(String(error)) })
+    }
+
+    Timer {
+        id: noteWaitTimer
+        interval: 10000
+        repeat: false
+        onTriggered: if (root.bridging) root.findExactNote(false)
     }
 
     // The account to send from, as picked; nothing until the user picks.
@@ -488,7 +563,18 @@ ColumnLayout {
                         wrapMode: Text.WordWrap
                         font.pixelSize: Theme.typography.secondaryText
                         color: Theme.palette.textSecondary
-                        text: qsTr("The node picks the notes and the fee; change returns to the From account. The tokens reach the LEZ account once the Logos Blockchain finalizes the deposit, about 10 hours. A deposit can't be undone.")
+                        text: qsTr("If you don't hold a note of exactly this amount, this takes two transactions: one makes that note (change returns to the From account), the next deposits it once it's in a block. The tokens reach LEZ after the deposit is final, about 10 hours. A deposit can't be undone.")
+                    }
+                    LogosText {
+                        objectName: "bridgeStep"
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.spacing.small
+                        visible: root.bridging && root.bridgeStep.length > 0
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: Theme.typography.secondaryText
+                        font.weight: Theme.typography.weightBold
+                        color: Theme.palette.primary
+                        text: root.bridgeStep
                     }
                 }
             }
@@ -505,7 +591,7 @@ ColumnLayout {
                 LogosButton {
                     objectName: "bridgeConfirm"
                     variant: LogosButton.Variant.Primary
-                    text: root.bridging ? qsTr("Depositing…") : qsTr("Confirm & bridge")
+                    text: root.bridging ? qsTr("Working…") : qsTr("Confirm & bridge")
                     enabled: !root.bridging && root.nodeReady
                     onClicked: root.bridge()
                 }
