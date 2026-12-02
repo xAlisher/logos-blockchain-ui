@@ -951,6 +951,16 @@ Rectangle {
                     nodeOffReason: root.nodeOffReason
                     timeInfoJson: monitor.timeInfoJson
                     accounts: root.backend ? root.backend.accountRows : []
+                    stakeLepta: root.backend ? root.backend.stakeTotal : ""
+                    synced: monitor.synced
+
+                    // The mining plan starts and stops mining like the header button.
+                    onPlanStartMiningRequested: if (root.backend) logos.watch(root.backend.powStartMining(),
+                        function (r) { if (!r.success) _d.miningError = _d.errorText(r.error) },
+                        function (e) { _d.miningError = _d.errorText(e) })
+                    onPlanStopMiningRequested: if (root.backend) logos.watch(root.backend.powStopMining(),
+                        function (r) { if (!r.success) _d.miningError = _d.errorText(r.error) },
+                        function (e) { _d.miningError = _d.errorText(e) })
 
                     claimableTickets: root.backend ? root.backend.claimableTickets : 0
                     soonestExpirySlots: root.backend ? root.backend.soonestExpirySlots : -1
