@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 import Logos.Theme
@@ -29,6 +30,14 @@ ColumnLayout {
     // up reports zero balances and may put a transaction on a branch that loses (the
     // 12-01 deposit), so the whole form waits for this.
     readonly property bool nodeReady: nodeRunning && nodeOffReason.length === 0
+    // The review dialog follows `reviewing`; opened and closed here rather than bound,
+    // since closing a popup (Esc, a click outside) would break a binding on visible.
+    onReviewingChanged: {
+        if (root.reviewing && root.toLez && root.lezTarget !== null)
+            bridgeReviewDialog.open()
+        else
+            bridgeReviewDialog.close()
+    }
     // Why the node cannot answer, or empty when it can.
     property string nodeOffReason: ""
     // A LogosNotice.Severity for the banner above.
@@ -129,7 +138,8 @@ ColumnLayout {
         transferFromCombo.currentIndex >= 0
         && transferFromCombo.currentIndex < accountRows.length
             ? accountRows[transferFromCombo.currentIndex] : null
-    readonly property string fromBalance: fromRow ? root.balanceOf(fromRow.address) : ""
+    // An account missing from the balance map holds nothing: show 0, not a blank.
+    readonly property string fromBalance: fromRow ? (root.balanceOf(fromRow.address) || "0") : ""
 
     readonly property string amountLepta:
         Units.toLepta(Units.normalizeInput(transferAmountField.text))
@@ -413,76 +423,91 @@ ColumnLayout {
 
         }
 
-        LogosFrame {
+        // The review is a modal: on a short window the inline panel ran off the
+        // bottom with no way to scroll to Confirm.
+        LogosDialog {
+            id: bridgeReviewDialog
             objectName: "bridgeReview"
-            visible: root.toLez && root.reviewing && root.lezTarget !== null
-            Layout.fillWidth: true
-            Layout.topMargin: Theme.spacing.medium
-            padding: Theme.spacing.medium
-            backgroundColor: Theme.palette.surfaceRecessed
-            borderColor: "transparent"
-            radius: Theme.spacing.radiusMedium
+            readonly property Item hostOverlay: Overlay.overlay
+            parent: hostOverlay
+            anchors.centerIn: parent
+            onClosed: if (!root.bridging) root.reviewing = false
+            title: qsTr("Bridge to LEZ")
+            modal: true
+            closePolicy: root.bridging ? Popup.NoAutoClose
+                                       : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            width: hostOverlay ? Math.min(560, hostOverlay.width - 2 * Theme.spacing.xxlarge) : 560
+            readonly property real maxHeight:
+                hostOverlay ? hostOverlay.height - 2 * Theme.spacing.xxlarge : 600
+            height: Math.min(implicitHeight, maxHeight)
 
-            contentItem: ColumnLayout {
-                spacing: Theme.spacing.small
+            contentItem: Flickable {
+                implicitHeight: reviewColumn.implicitHeight
+                contentHeight: reviewColumn.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                LogosText {
-                    text: qsTr("Bridge to LEZ")
-                    font.weight: Theme.typography.weightBold
-                    color: Theme.palette.text
-                }
-                Repeater {
-                    model: root.lezTarget ? [
-                        [qsTr("From"), String(transferFromCombo.currentValue || "")],
-                        [qsTr("Amount"), Units.normalizeInput(transferAmountField.text) + " " + Units.SYMBOL],
-                        [qsTr("To LEZ account"), String(root.lezTarget.account_id || "")],
-                        [qsTr("Deposit code"), String(root.lezTarget.deposit_code || "")],
-                        [qsTr("Channel"), root.lezChannel]
-                    ] : []
-                    delegate: ColumnLayout {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        spacing: 0
-                        LogosText {
-                            text: modelData[0]
-                            font.pixelSize: Theme.typography.secondaryText
-                            color: Theme.palette.textSecondary
-                        }
-                        LogosSelectableText {
-                            Layout.fillWidth: true
-                            text: modelData[1]
-                            wrapMode: TextEdit.WrapAnywhere
-                            font.family: Theme.typography.mono
-                            font.pixelSize: Theme.typography.secondaryText
-                            color: Theme.palette.text
-                        }
-                    }
-                }
-                LogosText {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    font.pixelSize: Theme.typography.secondaryText
-                    color: Theme.palette.textSecondary
-                    text: qsTr("The node picks the notes and the fee; change returns to the From account. The tokens reach the LEZ account once the Logos Blockchain finalizes the deposit, about 10 hours. A deposit can't be undone.")
-                }
-                RowLayout {
-                    Layout.fillWidth: true
+                ColumnLayout {
+                    id: reviewColumn
+                    width: parent.width
                     spacing: Theme.spacing.small
-                    Item { Layout.fillWidth: true }
-                    LogosButton {
-                        objectName: "bridgeBack"
-                        text: qsTr("Back")
-                        enabled: !root.bridging
-                        onClicked: root.reviewing = false
+
+                    Repeater {
+                        model: root.lezTarget ? [
+                            [qsTr("From"), String(transferFromCombo.currentValue || "")],
+                            [qsTr("Amount"), Units.normalizeInput(transferAmountField.text) + " " + Units.SYMBOL],
+                            [qsTr("To LEZ account"), String(root.lezTarget.account_id || "")],
+                            [qsTr("Deposit code"), String(root.lezTarget.deposit_code || "")],
+                            [qsTr("Channel"), root.lezChannel]
+                        ] : []
+                        delegate: ColumnLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 0
+                            LogosText {
+                                text: modelData[0]
+                                font.pixelSize: Theme.typography.secondaryText
+                                color: Theme.palette.textSecondary
+                            }
+                            LogosSelectableText {
+                                Layout.fillWidth: true
+                                text: modelData[1]
+                                wrapMode: TextEdit.WrapAnywhere
+                                font.family: Theme.typography.mono
+                                font.pixelSize: Theme.typography.secondaryText
+                                color: Theme.palette.text
+                            }
+                        }
                     }
-                    LogosButton {
-                        objectName: "bridgeConfirm"
-                        text: root.bridging ? qsTr("Depositing…") : qsTr("Confirm & bridge")
-                        enabled: !root.bridging && root.nodeReady
-                        onClicked: root.bridge()
+                    LogosText {
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.spacing.small
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: Theme.typography.secondaryText
+                        color: Theme.palette.textSecondary
+                        text: qsTr("The node picks the notes and the fee; change returns to the From account. The tokens reach the LEZ account once the Logos Blockchain finalizes the deposit, about 10 hours. A deposit can't be undone.")
                     }
                 }
             }
+
+            leftActions: [
+                LogosButton {
+                    objectName: "bridgeBack"
+                    text: qsTr("Back")
+                    enabled: !root.bridging
+                    onClicked: root.reviewing = false
+                }
+            ]
+            rightActions: [
+                LogosButton {
+                    objectName: "bridgeConfirm"
+                    variant: LogosButton.Variant.Primary
+                    text: root.bridging ? qsTr("Depositing…") : qsTr("Confirm & bridge")
+                    enabled: !root.bridging && root.nodeReady
+                    onClicked: root.bridge()
+                }
+            ]
         }
 
         LogosNotice {
