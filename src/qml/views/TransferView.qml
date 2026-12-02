@@ -123,8 +123,7 @@ ColumnLayout {
         reasonSeverity: root.nodeOffSeverity
     }
 
-    // The LEZ wallet's Send pattern: a line on what a transfer does, then From, To
-    // and Amount each on its own panel. Centred
+    // The LEZ wallet's Send pattern: From, To and Amount each on its own panel. Centred
     // and capped so the form doesn't stretch across a wide window.
     ColumnLayout {
         // At most 560 wide and centred. fillWidth must be off explicitly: a nested
@@ -139,17 +138,6 @@ ColumnLayout {
         // Greyed and inert until the node can answer; the notice above says why.
         enabled: root.nodeReady
         opacity: root.nodeReady ? 1 : 0.4
-
-        LogosText {
-            objectName: "transferDescription"
-            Layout.fillWidth: true
-            Layout.bottomMargin: Theme.spacing.medium
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
-            color: Theme.palette.textSecondary
-            font.pixelSize: Theme.typography.secondaryText
-            text: qsTr("Sends tokens to another Logos Blockchain account. Both keys and the amount are visible on chain.")
-        }
 
         FieldBlock {
         label: qsTr("From")

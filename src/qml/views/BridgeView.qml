@@ -70,26 +70,27 @@ ColumnLayout {
         }
         logos.request("lez.deposit_target", {}, function (res) {
             const data = res && res.ok ? res.data : null
+            // The channel belongs to the network, not to an account: an app that only
+            // knows a person's deposit code (an address book) leaves it out, and this
+            // build's LEZ channel is used. The LEZ wallet still names the one its
+            // sequencer reads, which wins.
+            const given = String((data && data.channel_id) || "")
+            const channel = /^[0-9a-fA-F]{64}$/.test(given) ? given : root.lezChannelPreset
             if (data && /^[1-9A-HJ-NP-Za-km-z]+$/.test(String(data.deposit_code || ""))
-                    && /^[0-9a-fA-F]{64}$/.test(String(data.channel_id || ""))) {
-                root.lezTarget = data
+                    && /^[0-9a-fA-F]{64}$/.test(channel)) {
+                root.lezTarget = Object.assign({}, data, { channel_id: channel })
                 root.reviewing = false
-                root.checkChannel(String(data.channel_id))
+                root.checkChannel(channel)
             } else if (res && !res.ok && res.error === "unavailable") {
-                root.lezNote = qsTr("No LEZ wallet is installed to choose an account. Install LEZ Wallet from Package Manager, then try again.")
+                root.lezNote = qsTr("No installed app can give a LEZ account. Install LEZ Wallet from Package Manager, then try again.")
             } else if (res && !res.ok && res.error === "cancelled") {
-                root.lezNote = qsTr("Cancelled in the LEZ wallet.")
+                root.lezNote = qsTr("Cancelled.")
             } else {
-                root.lezNote = qsTr("The LEZ wallet didn't return an account. %1").arg(res && res.error ? res.error : "")
+                root.lezNote = qsTr("That app didn't return a LEZ account. %1").arg(res && res.error ? res.error : "")
             }
         })
     }
 
-    // --- Recipient from another app ---
-    // Any app that can name a Logos Blockchain address provides
-    // blockchain.receive_address (a contacts app, a chat, another wallet); Basecamp
-    // shows the person every app that can answer, as with Keystore and Keycard for
-    // evm.accounts.manage. "unavailable" also covers "not allowed", by design.
     // Does the channel exist on the network this node follows? A wallet on another
     // network names a channel this chain has never seen.
     function checkChannel(channelHex) {
@@ -335,8 +336,8 @@ ColumnLayout {
                     font.pixelSize: Theme.typography.secondaryText
                     color: root.lezTarget ? Theme.palette.text : Theme.palette.textSecondary
                     text: root.lezTarget
-                          ? String(root.lezTarget.account_id || "")
-                          : qsTr("Pick the account in your LEZ wallet. It answers with the account's deposit code and channel.")
+                          ? String(root.lezTarget.account_id || root.lezTarget.label || "")
+                          : qsTr("Pick a LEZ account: one of yours from LEZ Wallet, or a contact's from an address book.")
                 }
                 LogosButton {
                     objectName: "chooseLezAccount"
@@ -482,7 +483,7 @@ ColumnLayout {
                         model: root.lezTarget ? [
                             [qsTr("From"), String(transferFromCombo.currentValue || "")],
                             [qsTr("Amount"), Units.normalizeInput(transferAmountField.text) + " " + Units.SYMBOL],
-                            [qsTr("To LEZ account"), String(root.lezTarget.account_id || "")],
+                            [qsTr("To LEZ account"), String(root.lezTarget.account_id || root.lezTarget.label || "")],
                             [qsTr("Deposit code"), String(root.lezTarget.deposit_code || "")],
                             [qsTr("Channel"), root.lezChannel]
                         ] : []
