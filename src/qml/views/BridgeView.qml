@@ -255,8 +255,8 @@ ColumnLayout {
         reasonSeverity: root.nodeOffSeverity
     }
 
-    // Bridge to LEZ, in the LEZ wallet's Send pattern: a line on what it does, then
-    // From, To and Amount each on its own panel. Centred
+    // Bridge to LEZ, in the LEZ wallet's Send pattern: From, To and Amount each on its
+    // own panel (the review dialog says how long it takes). Centred
     // and capped so the form doesn't stretch across a wide window.
     ColumnLayout {
         // At most 560 wide and centred. fillWidth must be off explicitly: a nested
@@ -271,17 +271,6 @@ ColumnLayout {
         // Greyed and inert until the node can answer; the notice above says why.
         enabled: root.nodeReady
         opacity: root.nodeReady ? 1 : 0.4
-
-        LogosText {
-            objectName: "bridgeDescription"
-            Layout.fillWidth: true
-            Layout.bottomMargin: Theme.spacing.medium
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
-            color: Theme.palette.textSecondary
-            font.pixelSize: Theme.typography.secondaryText
-            text: qsTr("Moves tokens to your LEZ account. They arrive after finality, about 10 hours.")
-        }
 
         FieldBlock {
         label: qsTr("From")

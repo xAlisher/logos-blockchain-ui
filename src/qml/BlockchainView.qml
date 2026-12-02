@@ -1091,9 +1091,10 @@ Rectangle {
                           ? chainFooter.appVersion + (chainFooter.commit.length > 0 ? " (" + chainFooter.commit + ")" : "")
                           : chainFooter.commit },
                     { label: qsTr("module"), value: String(root.buildFacts.moduleVersion || "") },
-                    { label: qsTr("Basecamp"), value: String(root.buildFacts.basecampVersion || "") },
+                    // Basecamp's own version is in its sidebar, so only the copy carries it. Worth
+                    // showing in the line once apps run in a shell without one (Basecampium).
+                    { label: qsTr("Basecamp"), value: String(root.buildFacts.basecampVersion || ""), copyOnly: true },
                     { label: qsTr("chain"), value: opPage.chainId },
-                    { label: qsTr("epoch"), value: root.infoField(monitor.timeInfoJson, ["current_epoch"]) },
                     { label: "", value: root.nodePhase },
                     { label: qsTr("tip"), value: root.infoField(monitor.infoJson, ["cryptarchia_info", "slot"]), copyOnly: true },
                     { label: qsTr("LIB"), value: root.infoField(monitor.infoJson, ["cryptarchia_info", "lib_slot"]), copyOnly: true },
