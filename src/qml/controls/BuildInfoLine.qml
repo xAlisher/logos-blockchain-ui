@@ -41,8 +41,9 @@ RowLayout {
 
     LogosText {
         objectName: "buildInfoLine"
-        Layout.fillWidth: true
+        // Sized to the text, with the copy button right after it; elides when narrow.
         Layout.minimumWidth: 0
+        Layout.maximumWidth: Math.max(0, root.width - 24 - root.spacing)
         text: root.lineText
         color: Theme.palette.textTertiary
         font.pixelSize: Theme.typography.secondaryText
@@ -58,4 +59,6 @@ RowLayout {
         size: 16
         value: root.tick >= 0 ? root.copyText() : ""
     }
+
+    Item { Layout.fillWidth: true }
 }
