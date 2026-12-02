@@ -68,6 +68,12 @@ ColumnLayout {
         root.nodeRunning && root.powStatusKnown && root.claimTargets.length === 0
 
     signal claimRequested(string addressHex)
+    // Mining plan (#116): the node's stake and whether it has caught up, and the
+    // start/stop the plan asks for.
+    property string stakeLepta: ""
+    property bool synced: false
+    signal planStartMiningRequested()
+    signal planStopMiningRequested()
     signal autoClaimTargetsSaveRequested(var targets)
 
     // The page reports back on a save from the setup dialog.
@@ -293,6 +299,20 @@ ColumnLayout {
         title: qsTr("This chain pays no mining rewards")
         message: qsTr("The node reports PoW rewards as disabled for this deployment, so "
                       + "mining here produces nothing to claim.")
+    }
+
+    // ---- Mining plan ----
+    MiningPlanPanel {
+        objectName: "miningPlan"
+        Layout.fillWidth: true
+        nodeRunning: root.nodeRunning
+        synced: root.synced
+        miningActive: root.miningActive
+        stakeLepta: root.stakeLepta
+        claimsModel: root.claimsModel
+        timeInfoJson: root.timeInfoJson
+        onStartMiningRequested: root.planStartMiningRequested()
+        onStopMiningRequested: root.planStopMiningRequested()
     }
 
     // ---- Auto-claim ----
