@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 import Logos.Theme
 import Logos.Controls
+import Logos.Icons
 
 import "../controls"
 import "../Units.js" as Units
@@ -47,6 +48,26 @@ ColumnLayout {
     // shows the person every app that can answer, as with Keystore and Keycard for
     // evm.accounts.manage. "unavailable" also covers "not allowed", by design.
     property string toNote: ""
+
+    // A recipient picked from your accounts or another app shows in the field as
+    // "Name · 8552fc20…87c02a", read-only, with a round x to clear it (the LEZ
+    // wallet's pattern); the full key is kept here. A typed key is used as typed.
+    property string pickedAddress: ""
+    readonly property string typedKey: String(transferToField.text || "").trim().toLowerCase().replace(/^0x/, "")
+    readonly property string recipientKey: root.pickedAddress.length > 0 ? root.pickedAddress : root.typedKey
+    readonly property bool recipientValid: /^[0-9a-f]{64}$/.test(root.recipientKey)
+    function pickRecipient(address, name) {
+        root.pickedAddress = String(address).toLowerCase()
+        transferToField.text = (name ? name + "  ·  " : "") + root.shortKey(root.pickedAddress)
+        transferToField.readOnly = true
+        root.toNote = ""
+    }
+    function clearRecipient() {
+        root.pickedAddress = ""
+        transferToField.readOnly = false
+        transferToField.text = ""
+        root.toNote = ""
+    }
     function chooseRecipientFromApp() {
         root.toNote = ""
         if (typeof logos === "undefined" || !logos.request) {
@@ -56,9 +77,7 @@ ColumnLayout {
         logos.request("blockchain.receive_address", {}, function (res) {
             const address = res && res.ok && res.data ? String(res.data.address || "").replace(/^0x/, "") : ""
             if (/^[0-9a-fA-F]{64}$/.test(address)) {
-                transferToField.text = address.toLowerCase()
-                const label = res.data.label ? String(res.data.label) : ""
-                root.toNote = label.length > 0 ? qsTr("From another app: %1").arg(label) : ""
+                root.pickRecipient(address, res.data.label ? String(res.data.label) : "")
             } else if (res && res.ok) {
                 root.toNote = qsTr("That app didn't return a Logos Blockchain address.")
             } else if (res && res.error === "unavailable") {
@@ -68,11 +87,6 @@ ColumnLayout {
             }
         })
     }
-
-    // The amount-based deposit splits a note and deposits the new one in the same
-    // tx, and leaders never include that shape (logos-blockchain#4337). So deposit
-    // whole notes instead: use a note worth exactly the amount, or make one first
-    // with a transfer to yourself and deposit it once it is in a block.
 
     // The account to send from, as picked; nothing until the user picks.
     property string fromAddress: ""
@@ -202,8 +216,29 @@ ColumnLayout {
                 objectName: "transferTo"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Recipient key, 64 hex characters")
+                rightPadding: clearTo.visible ? clearTo.width + 16 : 12
                 onTextChanged: if (text.length === 0) root.toNote = ""
                 Component.onCompleted: if (backgroundItem) backgroundItem.color = Theme.palette.backgroundInset
+
+                // The round x: back to an empty field you can type in.
+                Rectangle {
+                    id: clearTo
+                    objectName: "transferToClear"
+                    visible: transferToField.text.length > 0
+                    anchors.right: parent.right
+                    anchors.rightMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 20; height: 20; radius: 10
+                    color: clearHover.hovered ? Theme.palette.backgroundButton : Theme.palette.backgroundTertiary
+                    LogosIcon {
+                        anchors.centerIn: parent
+                        width: 10; height: 10
+                        source: LogosIcons.close
+                        color: Theme.palette.text
+                    }
+                    HoverHandler { id: clearHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: root.clearRecipient() }
+                }
             }
             LogosButton {
                 objectName: "transferToMyAccounts"
@@ -218,6 +253,15 @@ ColumnLayout {
                 text: qsTr("Other app")
                 onClicked: root.chooseRecipientFromApp()
             }
+        }
+
+        LogosText {
+            Layout.fillWidth: true
+            visible: root.pickedAddress.length === 0 && root.typedKey.length > 0 && !root.recipientValid
+            wrapMode: Text.WordWrap
+            font.pixelSize: Theme.typography.secondaryText
+            color: Theme.palette.error
+            text: qsTr("A recipient key is 64 hex characters.")
         }
 
         LogosText {
@@ -259,8 +303,7 @@ ColumnLayout {
                         balanceColor: Theme.palette.primary
                     }
                     onClicked: {
-                        transferToField.text = String(modelData.address || "")
-                        root.toNote = ""
+                        root.pickRecipient(String(modelData.address || ""), modelData.name || modelData.roleLabel || "")
                         ownAccountsPopup.close()
                     }
                 }
@@ -330,13 +373,13 @@ ColumnLayout {
                 // the form would take the details and fail at the module.
                 enabled: root.nodeReady
                          && String(transferFromCombo.currentValue || "").trim().length > 0
-                         && transferToField.text.trim().length > 0
+                         && root.recipientValid
                          && root.amountLepta.length > 0
                          && !root.overBalance
                 // Canonical tokens; the backend scales it to lepta.
                 onClicked: root.transferRequested(
                     String(transferFromCombo.currentValue || "").trim(),
-                    transferToField.text.trim(),
+                    root.recipientKey,
                     Units.normalizeInput(transferAmountField.text))
             }
 
