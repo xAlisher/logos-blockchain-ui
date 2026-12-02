@@ -245,6 +245,7 @@ ColumnLayout {
                     roleLabel: modelData.roleLabel || ""
                     address: root.shortKey(modelData.address || "")
                     balance: root.nodeReady ? (root.balanceOf(modelData.address) || "0") : ""
+                    balanceColor: Theme.palette.primary
                 }
             }
         }
