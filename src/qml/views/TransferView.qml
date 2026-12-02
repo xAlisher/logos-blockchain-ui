@@ -506,7 +506,9 @@ ColumnLayout {
         }
     }
 
-    Item { Layout.fillHeight: true }
+    // Fills the width as well: a layout is only as wide as its widest visible child
+    // allows, and with the notice hidden the 560 form alone would cap this view.
+    Item { Layout.fillHeight: true; Layout.fillWidth: true }
 
     component FieldLabel: LogosText {
         Layout.fillWidth: true
