@@ -385,7 +385,7 @@ ColumnLayout {
                 objectName: "transferTo"
                 Layout.fillWidth: true
                 placeholderText: qsTr("Recipient key, 64 hex characters")
-                onTextEdited: root.toNote = ""
+                onTextChanged: if (text.length === 0) root.toNote = ""
                 Component.onCompleted: if (backgroundItem) backgroundItem.color = Theme.palette.backgroundInset
             }
             LogosButton {
