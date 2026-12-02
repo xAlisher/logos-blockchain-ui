@@ -117,7 +117,10 @@ ColumnLayout {
     // tx, and leaders never include that shape (logos-blockchain#4337). So deposit
     // whole notes instead: use a note worth exactly the amount, or make one first
     // with a transfer to yourself and deposit it once it is in a block.
-    property string bridgeStep: ""      // what the dialog says while bridging
+    property string bridgeStep: ""      // what the status card says while bridging
+    // The bridge runs in the background once confirmed, so the form can change while it
+    // does: everything it needs is taken from the form here, when it starts.
+    property var job: ({})
     property string splitHash: ""       // the transfer that made the exact note
     property int notePolls: 0
     readonly property string bridgeMaxFee: "0.001"   // TestToken; fees run ~0.00001
@@ -132,17 +135,28 @@ ColumnLayout {
 
     function bridge() {
         if (!root.backend || !root.lezTarget) return
+        root.job = {
+            from: String(transferFromCombo.currentValue || "").trim(),
+            amountLepta: root.amountLepta,
+            amountText: Units.normalizeInput(transferAmountField.text),
+            depositCode: String(root.lezTarget.deposit_code),
+            channel: root.lezChannel,
+            to: String(root.lezTarget.account_id || root.lezTarget.label || "")
+        }
+        root.resultHash = ""
+        root.resultError = ""
+        root.reviewing = false          // closes the dialog; the status card takes over
         root.bridging = true
         root.splitHash = ""
         root.notePolls = 0
-        root.bridgeStep = qsTr("Looking for a note of exactly %1…").arg(Units.format(root.amountLepta))
+        root.bridgeStep = qsTr("Looking for a note of exactly %1…").arg(Units.format(root.job.amountLepta))
         root.findExactNote(true)
     }
 
     // Reads the account's notes and deposits one worth exactly the amount. With
     // none, either makes one (first look) or keeps waiting for the split to land.
     function findExactNote(firstLook) {
-        const from = String(transferFromCombo.currentValue || "").trim()
+        const from = root.job.from
         logos.watch(root.backend.getNotes(from, ""),
             function (result) {
                 if (!root.bridging) return
@@ -152,7 +166,7 @@ ColumnLayout {
                 }
                 let notes = []
                 try { notes = JSON.parse(String(result.value)).notes || [] } catch (e) { notes = [] }
-                const exact = notes.find(n => String(n.value) === root.amountLepta)
+                const exact = notes.find(n => String(n.value) === root.job.amountLepta)
                 if (exact) {
                     root.depositNote(String(exact.id))
                 } else if (firstLook) {
@@ -168,8 +182,8 @@ ColumnLayout {
 
     // Step 1 of 2: a transfer to yourself that leaves a note of exactly the amount.
     function splitExactNote(from) {
-        root.bridgeStep = qsTr("Step 1 of 2: making a note of exactly %1…").arg(Units.format(root.amountLepta))
-        logos.watch(root.backend.transferFunds(from, from, Units.normalizeInput(transferAmountField.text)),
+        root.bridgeStep = qsTr("Step 1 of 2: making a note of exactly %1…").arg(Units.format(root.job.amountLepta))
+        logos.watch(root.backend.transferFunds(from, from, root.job.amountText),
             function (result) {
                 if (!root.bridging) return
                 if (!result.success) {
@@ -185,10 +199,10 @@ ColumnLayout {
 
     // Step 2 of 2 (or the only step): deposit the whole note into the channel.
     function depositNote(noteId) {
-        const from = String(transferFromCombo.currentValue || "").trim()
+        const from = root.job.from
         root.bridgeStep = root.splitHash.length > 0 ? qsTr("Step 2 of 2: depositing…") : qsTr("Depositing…")
-        logos.watch(root.backend.channelDepositWithNotes(root.lezChannel, [noteId],
-                                                         String(root.lezTarget.deposit_code),
+        logos.watch(root.backend.channelDepositWithNotes(root.job.channel, [noteId],
+                                                         root.job.depositCode,
                                                          from, [from], root.bridgeMaxFee, ""),
             function (result) {
                 root.bridging = false
@@ -448,7 +462,7 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignTop
                 text: qsTr("Review bridge")
                 // A missing channel is a wrong network: the deposit would go nowhere.
-                enabled: root.nodeReady
+                enabled: root.nodeReady && !root.bridging
                          && String(transferFromCombo.currentValue || "").trim().length > 0
                          && root.lezTarget !== null
                          && root.channelCheck !== "missing"
@@ -468,11 +482,10 @@ ColumnLayout {
             readonly property Item hostOverlay: Overlay.overlay
             parent: hostOverlay
             anchors.centerIn: parent
-            onClosed: if (!root.bridging) root.reviewing = false
+            onClosed: root.reviewing = false
             title: qsTr("Bridge to LEZ")
             modal: true
-            closePolicy: root.bridging ? Popup.NoAutoClose
-                                       : Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
             width: hostOverlay ? Math.min(560, hostOverlay.width - 2 * Theme.spacing.xxlarge) : 560
             readonly property real maxHeight:
                 hostOverlay ? hostOverlay.height - 2 * Theme.spacing.xxlarge : 600
@@ -543,7 +556,6 @@ ColumnLayout {
                 LogosButton {
                     objectName: "bridgeBack"
                     text: qsTr("Back")
-                    enabled: !root.bridging
                     onClicked: root.reviewing = false
                 }
             ]
@@ -551,11 +563,23 @@ ColumnLayout {
                 LogosButton {
                     objectName: "bridgeConfirm"
                     variant: LogosButton.Variant.Primary
-                    text: root.bridging ? qsTr("Working…") : qsTr("Confirm & bridge")
+                    text: qsTr("Confirm & bridge")
                     enabled: !root.bridging && root.nodeReady
                     onClicked: root.bridge()
                 }
             ]
+        }
+
+        // A running bridge, in place of the dialog: you can leave and come back.
+        LogosNotice {
+            objectName: "bridgeProgress"
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.spacing.medium
+            shown: root.bridging
+            severity: LogosNotice.Info
+            closable: false
+            title: qsTr("Bridging %1 to %2").arg(Units.format(String(root.job.amountLepta || ""))).arg(String(root.job.to || ""))
+            message: root.bridgeStep + "  " + qsTr("You can leave this page; keep Basecamp open until it's deposited.")
         }
 
         LogosNotice {
