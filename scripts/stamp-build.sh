@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Records the commit this build comes from in src/qml/BuildStamp.js, for the testnet
-# info line. Run before `nix build`; `git checkout src/qml/BuildStamp.js` afterwards.
+# info line. Run before `nix build`; `git checkout HEAD -- src/qml/BuildStamp.js` afterwards.
 set -eu
 cd "$(dirname "$0")/.."
 commit=$(git rev-parse --short HEAD)
