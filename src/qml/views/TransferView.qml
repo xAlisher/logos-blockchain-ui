@@ -37,6 +37,8 @@ ColumnLayout {
     property int nodeOffSeverity: LogosNotice.Info
 
     signal transferRequested(string fromKeyHex, string toKeyHex, string amount)
+    // For reading the From account's notes (how much one transfer can carry).
+    property var backend: null
 
     // What the LEZ wallet answered to lez.deposit_target: account_id, deposit_code,
     // channel_id, … ; null until it answers.
@@ -116,6 +118,7 @@ ColumnLayout {
     }
 
     function setTransferHash(hash) {
+        noteLimit.refresh()
         root.resultHash = hash
         root.resultError = ""
     }
@@ -356,6 +359,15 @@ ColumnLayout {
             color: Theme.palette.error
             wrapMode: Text.WordWrap
         }
+
+        NoteLimit {
+            id: noteLimit
+            Layout.fillWidth: true
+            backend: root.backend
+            address: String(transferFromCombo.currentValue || "")
+            amountLepta: root.amountLepta
+            enabled_: root.nodeReady
+        }
         }
 
         RowLayout {
@@ -376,6 +388,7 @@ ColumnLayout {
                          && root.recipientValid
                          && root.amountLepta.length > 0
                          && !root.overBalance
+                         && !noteLimit.overLimit
                 // Canonical tokens; the backend scales it to lepta.
                 onClicked: root.transferRequested(
                     String(transferFromCombo.currentValue || "").trim(),

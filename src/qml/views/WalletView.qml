@@ -93,6 +93,7 @@ RowLayout {
                 nodeOffReason: root.nodeOffReason
                 accountRows: root.accountRows
                 accountBalances: root.accountBalances
+                backend: root.backend
                 onTransferRequested: (fromKeyHex, toKeyHex, amount) =>
                     root.transferRequested(fromKeyHex, toKeyHex, amount)
                 onCopyToClipboard: (text) => root.copyToClipboard(text)

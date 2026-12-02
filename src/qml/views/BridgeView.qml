@@ -235,6 +235,7 @@ ColumnLayout {
     }
 
     function setTransferHash(hash) {
+        noteLimit.refresh()
         root.resultHash = hash
         root.resultError = ""
     }
@@ -423,6 +424,15 @@ ColumnLayout {
             color: Theme.palette.error
             wrapMode: Text.WordWrap
         }
+
+        NoteLimit {
+            id: noteLimit
+            Layout.fillWidth: true
+            backend: root.backend
+            address: String(transferFromCombo.currentValue || "")
+            amountLepta: root.amountLepta
+            enabled_: root.nodeReady
+        }
         }
 
         RowLayout {
@@ -444,6 +454,7 @@ ColumnLayout {
                          && root.channelCheck !== "missing"
                          && root.amountLepta.length > 0
                          && !root.overBalance
+                         && !noteLimit.overLimit
                 onClicked: { root.resultHash = ""; root.resultError = ""; root.reviewing = true }
             }
 
