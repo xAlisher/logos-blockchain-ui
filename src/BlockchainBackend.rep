@@ -204,6 +204,10 @@ class BlockchainBackend
     // and the channel's on-chain state, to check a channel exists on this network.
     SLOT(QVariantMap channelDeposit(QString channelIdHex, QString fundingPublicKeyHex, QString amount, QString metadataBase58))
     SLOT(QVariantMap getChannelState(QString channelIdHex))
+    // Testnet build facts for the subtle info line: this app's and blockchain_module's
+    // installed versions, Basecamp's version and the platform. Read from the installed
+    // manifests, so a sideloaded or forked build shows what is really installed.
+    SLOT(QVariantMap buildFacts())
     SLOT(QVariantMap channelDepositWithNotes(QString channelIdHex, QStringList inputNoteIdHexes, QString metadataBase58, QString changePublicKeyHex, QStringList fundingPublicKeyHexes, QString maxTxFee, QString optionalTipHex))
     // A stop the user asked for was refused. Deliberately a signal, not a state:
     // the node is still running and still catching up, so the status must keep

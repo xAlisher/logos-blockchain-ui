@@ -13,6 +13,7 @@ import Logos.BlockchainBackend 1.0
 import "controls"
 import "dialogs"
 import "views"
+import "BuildStamp.js" as BuildStamp
 
 Rectangle {
     id: root
@@ -27,7 +28,35 @@ Rectangle {
     // Never-connected and lost-the-connection look identical in `status`, but
     // one is a fresh launch and the other is a node whose status is now stale.
     property bool everReady: false
-    onReadyChanged: if (root.ready) root.everReady = true
+    onReadyChanged: {
+        if (root.ready) root.everReady = true
+        if (root.ready) root.loadBuildFacts()
+    }
+
+    // --- Testnet info line ---------------------------------------------------------
+    // Installed versions, read once from the backend; empty facts are simply left out.
+    property var buildFacts: ({})
+    function loadBuildFacts() {
+        if (!root.backend || typeof root.backend.buildFacts !== "function") return
+        logos.watch(root.backend.buildFacts(), function (r) {
+            const f = r && r.value && typeof r.value === "object" ? r.value : r
+            root.buildFacts = f || ({})
+        }, function () {})
+    }
+    function infoField(json, path) {
+        try {
+            let v = JSON.parse(json || "{}")
+            for (const k of path) v = v ? v[k] : undefined
+            return v === undefined || v === null ? "" : String(v)
+        } catch (e) { return "" }
+    }
+    readonly property string nodePhase: {
+        const phase = root.infoField(monitor.infoJson, ["phase"])
+        if (!root.nodeRunning) return root.backend ? "node off" : ""
+        if (phase === "Following") return "following"
+        if (phase === "InitialBlockDownload") return "catching up"
+        return phase.toLowerCase()
+    }
 
     Connections {
         target: logos
@@ -1049,28 +1078,29 @@ Rectangle {
             }
 
             // ---- Footer: which chain everything above belongs to ----------
-            RowLayout {
+            // Testnet info line: which build, which chain, in what state. Every screenshot
+            // then carries it, and the copy button puts the full set into a bug report.
+            BuildInfoLine {
                 id: chainFooter
-
+                objectName: "chainIdFooter"
                 Layout.fillWidth: true
-                spacing: Theme.spacing.tiny
-                visible: opPage.chainId.length > 0
-
-                LogosText {
-                    objectName: "chainIdFooter"
-                    Layout.maximumWidth: root.width * 0.6
-                    text: qsTr("Chain ID: %1").arg(opPage.chainId)
-                    color: Theme.palette.textTertiary
-                    font.pixelSize: Theme.typography.secondaryText
-                    elide: Text.ElideRight
-                }
-
-                LogosCopyButton {
-                    value: opPage.chainId
-                    size: 16
-                }
-
-                Item { Layout.fillWidth: true }
+                readonly property string appVersion: String(root.buildFacts.appVersion || "")
+                readonly property string commit: BuildStamp.COMMIT
+                items: [
+                    { label: qsTr("Blockchain"), value: chainFooter.appVersion.length > 0
+                          ? chainFooter.appVersion + (chainFooter.commit.length > 0 ? " (" + chainFooter.commit + ")" : "")
+                          : chainFooter.commit },
+                    { label: qsTr("module"), value: String(root.buildFacts.moduleVersion || "") },
+                    { label: qsTr("Basecamp"), value: String(root.buildFacts.basecampVersion || "") },
+                    { label: qsTr("chain"), value: opPage.chainId },
+                    { label: qsTr("epoch"), value: root.infoField(monitor.timeInfoJson, ["current_epoch"]) },
+                    { label: "", value: root.nodePhase },
+                    { label: qsTr("tip"), value: root.infoField(monitor.infoJson, ["cryptarchia_info", "slot"]), copyOnly: true },
+                    { label: qsTr("LIB"), value: root.infoField(monitor.infoJson, ["cryptarchia_info", "lib_slot"]), copyOnly: true },
+                    { label: qsTr("peers"), value: root.backend && root.nodeRunning ? String(root.backend.peerCount) : "", copyOnly: true },
+                    { label: qsTr("build"), value: BuildStamp.SOURCE, copyOnly: true },
+                    { label: "", value: String(root.buildFacts.platform || ""), copyOnly: true }
+                ]
             }
         }
         }
