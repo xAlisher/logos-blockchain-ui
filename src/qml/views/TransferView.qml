@@ -87,6 +87,34 @@ ColumnLayout {
         })
     }
 
+    // --- Recipient from another app ---
+    // Any app that can name a Logos Blockchain address provides
+    // blockchain.receive_address (a contacts app, a chat, another wallet); Basecamp
+    // shows the person every app that can answer, as with Keystore and Keycard for
+    // evm.accounts.manage. "unavailable" also covers "not allowed", by design.
+    property string toNote: ""
+    function chooseRecipientFromApp() {
+        root.toNote = ""
+        if (typeof logos === "undefined" || !logos.request) {
+            root.toNote = qsTr("This Basecamp can't ask other apps (no intents).")
+            return
+        }
+        logos.request("blockchain.receive_address", {}, function (res) {
+            const address = res && res.ok && res.data ? String(res.data.address || "").replace(/^0x/, "") : ""
+            if (/^[0-9a-fA-F]{64}$/.test(address)) {
+                transferToField.text = address.toLowerCase()
+                const label = res.data.label ? String(res.data.label) : ""
+                root.toNote = label.length > 0 ? qsTr("From another app: %1").arg(label) : ""
+            } else if (res && res.ok) {
+                root.toNote = qsTr("That app didn't return a Logos Blockchain address.")
+            } else if (res && res.error === "unavailable") {
+                root.toNote = qsTr("No installed app can share a Logos Blockchain address yet. Paste the key, or pick one of your accounts.")
+            } else if (res && res.error !== "cancelled") {
+                root.toNote = qsTr("The other app didn't answer (%1).").arg(res ? res.error : "")
+            }
+        })
+    }
+
     // Does the channel exist on the network this node follows? A wallet on another
     // network names a channel this chain has never seen.
     function checkChannel(channelHex) {
@@ -341,12 +369,85 @@ ColumnLayout {
         label: qsTr("To")
         labelPixelSize: toTabs.font.pixelSize
 
-        LogosTextField {
-            id: transferToField
+        // A key pasted in, one of your own accounts, or one another app hands over.
+        // Own accounts are picked here, not through the intent: an app asking for an
+        // intent it provides itself skips the chooser, so other apps would never show.
+        GridLayout {
+            id: toRow
             visible: !root.toLez
             Layout.fillWidth: true
-            placeholderText: qsTr("Recipient key, 64 hex characters")
-            Component.onCompleted: if (backgroundItem) backgroundItem.color = Theme.palette.backgroundInset
+            columns: width < 420 ? 1 : 3
+            columnSpacing: Theme.spacing.small
+            rowSpacing: Theme.spacing.small
+
+            LogosTextField {
+                id: transferToField
+                objectName: "transferTo"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Recipient key, 64 hex characters")
+                onTextEdited: root.toNote = ""
+                Component.onCompleted: if (backgroundItem) backgroundItem.color = Theme.palette.backgroundInset
+            }
+            LogosButton {
+                objectName: "transferToMyAccounts"
+                Layout.fillWidth: toRow.columns === 1
+                text: qsTr("My accounts")
+                enabled: root.accountRows.length > 1
+                onClicked: ownAccountsPopup.open()
+            }
+            LogosButton {
+                objectName: "transferToOtherApp"
+                Layout.fillWidth: toRow.columns === 1
+                text: qsTr("Other app")
+                onClicked: root.chooseRecipientFromApp()
+            }
+        }
+
+        LogosText {
+            Layout.fillWidth: true
+            visible: !root.toLez && root.toNote.length > 0
+            wrapMode: Text.WordWrap
+            font.pixelSize: Theme.typography.secondaryText
+            color: Theme.palette.textSecondary
+            text: root.toNote
+        }
+
+        // Your other accounts, without the one sending.
+        Popup {
+            id: ownAccountsPopup
+            parent: toRow
+            y: toRow.height + 4
+            width: toRow.width
+            padding: 4
+            background: Rectangle {
+                radius: 6
+                color: Theme.palette.backgroundSecondary
+                border.color: Theme.palette.border
+            }
+            contentItem: ListView {
+                implicitHeight: Math.min(contentHeight, 300)
+                clip: true
+                model: root.accountRows
+                delegate: LogosItemDelegate {
+                    required property var modelData
+                    readonly property bool isSender: String(modelData.address || "") === String(transferFromCombo.currentValue || "")
+                    width: ListView.view.width
+                    visible: !isSender
+                    height: isSender ? 0 : Math.max(36, implicitContentHeight + topPadding + bottomPadding)
+                    contentItem: AccountSummary {
+                        keyName: modelData.name || ""
+                        roleLabel: modelData.roleLabel || ""
+                        address: root.shortKey(modelData.address || "")
+                        balance: root.balanceOf(modelData.address) || "0"
+                        balanceColor: Theme.palette.primary
+                    }
+                    onClicked: {
+                        transferToField.text = String(modelData.address || "")
+                        root.toNote = ""
+                        ownAccountsPopup.close()
+                    }
+                }
+            }
         }
 
         // Bridge: the LEZ wallet picks the account and answers with its deposit
