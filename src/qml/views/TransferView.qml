@@ -152,6 +152,11 @@ ColumnLayout {
     }
 
     spacing: Theme.spacing.large
+    // Fill the wallet stack explicitly: the form below doesn't fill, so this layout
+    // wouldn't either, and the stack would then shrink it to 560 at the left edge.
+    Layout.fillWidth: true
+    Layout.fillHeight: true
+    Layout.minimumWidth: 0
 
     NodeOffNotice {
         reason: root.nodeOffReason
@@ -166,6 +171,7 @@ ColumnLayout {
         // layout fills by default when its children do, and a filling item is laid
         // out across the whole column (or from its left edge when capped).
         Layout.fillWidth: false
+        Layout.minimumWidth: 0
         Layout.preferredWidth: Math.min(560, root.width)
         Layout.maximumWidth: 560
         Layout.alignment: Qt.AlignHCenter
@@ -179,7 +185,7 @@ ColumnLayout {
             enabled: !root.reviewing && !root.bridging
             onCurrentIndexChanged: { root.reviewing = false; root.resultHash = ""; root.resultError = "" }
             PillTabButton { objectName: "transferToAddress"; text: qsTr("Blockchain account") }
-            PillTabButton { objectName: "transferToLez"; text: qsTr("LEZ account (bridge)") }
+            PillTabButton { objectName: "transferToLez"; text: qsTr("Bridge to LEZ") }
         }
 
         LogosText {
@@ -191,7 +197,7 @@ ColumnLayout {
             color: Theme.palette.textSecondary
             font.pixelSize: Theme.typography.secondaryText
             text: root.toLez
-                  ? qsTr("Moves tokens to your account on LEZ. They arrive once the Logos Blockchain finalizes the deposit, about 10 hours.")
+                  ? qsTr("Moves tokens to your LEZ account. They arrive after finality, about 10 hours.")
                   : qsTr("Sends tokens to another Logos Blockchain account. Both keys and the amount are visible on chain.")
         }
 
@@ -266,7 +272,7 @@ ColumnLayout {
                     font.pixelSize: Theme.typography.secondaryText
                     color: root.lezTarget ? Theme.palette.text : Theme.palette.textSecondary
                     text: root.lezTarget
-                          ? qsTr("LEZ account %1").arg(String(root.lezTarget.account_id || ""))
+                          ? String(root.lezTarget.account_id || "")
                           : qsTr("Pick the account in your LEZ wallet. It answers with the account's deposit code and channel.")
                 }
                 LogosButton {
