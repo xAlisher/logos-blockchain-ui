@@ -25,6 +25,10 @@ ColumnLayout {
     }
 
     property bool nodeRunning: false
+    // Running AND caught up: nodeOffReason is empty only then. A node still catching
+    // up reports zero balances and may put a transaction on a branch that loses (the
+    // 12-01 deposit), so the whole form waits for this.
+    readonly property bool nodeReady: nodeRunning && nodeOffReason.length === 0
     // Why the node cannot answer, or empty when it can.
     property string nodeOffReason: ""
     // A LogosNotice.Severity for the banner above.
@@ -176,6 +180,9 @@ ColumnLayout {
         Layout.maximumWidth: 560
         Layout.alignment: Qt.AlignHCenter
         spacing: Theme.spacing.medium
+        // Greyed and inert until the node can answer; the notice above says why.
+        enabled: root.nodeReady
+        opacity: root.nodeReady ? 1 : 0.4
 
         PillTabBar {
             id: toTabs
@@ -237,7 +244,7 @@ ColumnLayout {
                     keyName: modelData.name || ""
                     roleLabel: modelData.roleLabel || ""
                     address: root.shortKey(modelData.address || "")
-                    balance: root.balanceOf(modelData.address) || "0"
+                    balance: root.nodeReady ? (root.balanceOf(modelData.address) || "0") : ""
                 }
             }
         }
@@ -343,7 +350,7 @@ ColumnLayout {
 
         LogosText {
             Layout.fillWidth: true
-            visible: Units.format(root.fromBalance).length > 0
+            visible: root.nodeReady && Units.format(root.fromBalance).length > 0
             textFormat: Text.StyledText
             text: qsTr("<font color=\"%1\">%2</font> available")
                   .arg(Theme.palette.primary).arg(Units.format(root.fromBalance))
@@ -373,7 +380,7 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignTop
                 text: qsTr("Review bridge")
                 // A missing channel is a wrong network: the deposit would go nowhere.
-                enabled: root.nodeRunning
+                enabled: root.nodeReady
                          && String(transferFromCombo.currentValue || "").trim().length > 0
                          && root.lezTarget !== null
                          && root.channelCheck !== "missing"
@@ -391,7 +398,7 @@ ColumnLayout {
                 text: qsTr("Send")
                 // A transfer needs a node to build and submit it. Without one
                 // the form would take the details and fail at the module.
-                enabled: root.nodeRunning
+                enabled: root.nodeReady
                          && String(transferFromCombo.currentValue || "").trim().length > 0
                          && transferToField.text.trim().length > 0
                          && root.amountLepta.length > 0
@@ -470,7 +477,7 @@ ColumnLayout {
                     LogosButton {
                         objectName: "bridgeConfirm"
                         text: root.bridging ? qsTr("Depositing…") : qsTr("Confirm & bridge")
-                        enabled: !root.bridging && root.nodeRunning
+                        enabled: !root.bridging && root.nodeReady
                         onClicked: root.bridge()
                     }
                 }
