@@ -12,6 +12,8 @@ RowLayout {
 
     property var accountsModel: null
     property var accountRows: []
+    // Lepta by lowercase address without 0x (backend.accountBalances).
+    property var accountBalances: ({})
     property bool nodeRunning: false
     // Why the node cannot answer, or empty when it can. Passed down rather
     // than re-derived: "start the node" is wrong advice for a node that is
@@ -88,6 +90,7 @@ RowLayout {
                 nodeRunning: root.nodeRunning
                 nodeOffReason: root.nodeOffReason
                 accountRows: root.accountRows
+                accountBalances: root.accountBalances
                 backend: root.backend
                 lezChannelPreset: root.lezChannelId
                 onTransferRequested: (fromKeyHex, toKeyHex, amount) =>

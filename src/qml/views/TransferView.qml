@@ -15,6 +15,14 @@ ColumnLayout {
     // currentValue reads at currentIndex — so a quick Send could transfer from
     // an empty key. A QVariantList lands whole.
     required property var accountRows
+    // Lepta by lowercase address without 0x. The rows aren't rebuilt when a balance
+    // moves (that would reset the picker), so balances are read from here.
+    property var accountBalances: ({})
+    function balanceOf(address) {
+        const key = String(address || "").toLowerCase().replace(/^0x/, "")
+        const v = root.accountBalances ? root.accountBalances[key] : undefined
+        return v !== undefined && v !== null ? String(v) : ""
+    }
 
     property bool nodeRunning: false
     // Why the node cannot answer, or empty when it can.
@@ -117,7 +125,7 @@ ColumnLayout {
         transferFromCombo.currentIndex >= 0
         && transferFromCombo.currentIndex < accountRows.length
             ? accountRows[transferFromCombo.currentIndex] : null
-    readonly property string fromBalance: fromRow ? (fromRow.balance || "") : ""
+    readonly property string fromBalance: fromRow ? root.balanceOf(fromRow.address) : ""
 
     readonly property string amountLepta:
         Units.toLepta(Units.normalizeInput(transferAmountField.text))
@@ -223,7 +231,7 @@ ColumnLayout {
                     keyName: modelData.name || ""
                     roleLabel: modelData.roleLabel || ""
                     address: root.shortKey(modelData.address || "")
-                    balance: modelData.balance || "0"
+                    balance: root.balanceOf(modelData.address) || "0"
                 }
             }
         }
