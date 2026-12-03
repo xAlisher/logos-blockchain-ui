@@ -2,6 +2,7 @@ import QtQuick
 import QtCore
 
 import "../Units.js" as Units
+import "powDefaults.js" as PowDefaults
 
 // The one place that decides whether the node should be mining (#116).
 //
@@ -108,7 +109,7 @@ Item {
     // --- The goal ---
     // Testnet genesis stake, about 25,200 TestToken, until the node reports the live
     // total (logos-blockchain#4328).
-    readonly property double networkStakeLepta: 25200 * 1e9
+    readonly property double networkStakeLepta: PowDefaults.networkStakeLepta
     readonly property bool networkStakeEstimated: true
     readonly property double youLepta: Number(root.stakeLepta || 0)
     readonly property double youShare: root.networkStakeLepta > 0 ? root.youLepta / root.networkStakeLepta : 0
@@ -190,6 +191,23 @@ Item {
         return root.miningActive
                ? (root.payeeName.length > 0 ? qsTr("Mining · paying into %1").arg(root.payeeName) : qsTr("Mining"))
                : qsTr("Starting mining…")
+    }
+
+    // The Mining card: a word, and why in a few more.
+    readonly property string cardValue: root.miningActive ? qsTr("Active") : qsTr("Stopped")
+    readonly property string cardCaption: {
+        switch (root.phase) {
+        case "off": return qsTr("Start mining at the top")
+        case "nodeOff": return qsTr("The node is stopped")
+        case "noPayee": return qsTr("Choose where earnings go")
+        case "capReached": return qsTr("Node stops paying at %1").arg(Units.format(root.capLepta))
+        case "goalReached": return qsTr("Goal reached")
+        case "outsideHours": return qsTr("Paused until %1").arg(root.hourLabel(s.fromHour))
+        case "catchingUp": return qsTr("Starts once caught up")
+        }
+        return root.miningActive
+               ? (root.payeeName.length > 0 ? qsTr("Paying into %1").arg(root.payeeName) : "")
+               : qsTr("Starting…")
     }
 
     property double lastRequestMs: 0

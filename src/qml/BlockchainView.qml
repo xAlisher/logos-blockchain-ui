@@ -982,6 +982,8 @@ Rectangle {
                     timeInfoJson: monitor.timeInfoJson
                     accounts: root.backend ? root.backend.accountRows : []
                     controller: miningController
+                    stakeNoteCount: root.backend ? root.backend.stakeNoteCount : 0
+                    stakeAddresses: root.backend ? root.backend.stakeAddresses : []
 
                     claimableTickets: root.backend ? root.backend.claimableTickets : 0
                     soonestExpirySlots: root.backend ? root.backend.soonestExpirySlots : -1

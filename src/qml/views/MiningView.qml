@@ -10,6 +10,7 @@ import Logos.Controls
 import "../controls"
 import "../Units.js" as Units
 import "infoContent.js" as InfoContent
+import "powDefaults.js" as PowDefaults
 
 // Proof-of-Work mining and claiming.
 //
@@ -67,6 +68,9 @@ ColumnLayout {
     signal claimRequested(string addressHex)
     // MiningController (#116): whether mining should run, and the plan behind it.
     property var controller: null
+    // The Total stake card, as on the Node tab.
+    property int stakeNoteCount: 0
+    property var stakeAddresses: []
     signal autoClaimTargetsSaveRequested(var targets)
     // An auto-claim target with no cap: every ticket is paid while mining runs.
     readonly property string noCapThreshold: "18446744073709551615"
@@ -158,6 +162,20 @@ ColumnLayout {
             return ""
         }
 
+        readonly property string stakeCaption: {
+            if (!root.controller || root.controller.stakeLepta.length === 0)
+                return ""
+            if (root.stakeNoteCount === 0)
+                return qsTr("Nothing has aged yet")
+            const parts = [qsTr("%n note(s)", "", root.stakeNoteCount)]
+            if (root.stakeAddresses.length > 1)
+                parts.push(qsTr("%n key(s)", "", root.stakeAddresses.length))
+            const share = PowDefaults.stakeSharePercent(root.controller.stakeLepta)
+            if (share.length > 0)
+                parts.push(qsTr("%1 % of the network").arg(share))
+            return parts.join(" · ")
+        }
+
         function currentTargets() {
             return root.claimTargets.map(function(target) {
                 return { public_key: target.address, threshold: target.thresholdLepta }
@@ -188,27 +206,13 @@ ColumnLayout {
         reasonSeverity: root.nodeOffSeverity
     }
 
-    // ---- Status and plan ----
-    MiningPlanPanel {
-        objectName: "miningPlan"
-        Layout.fillWidth: true
-        controller: root.controller
-        nodeRunning: root.nodeRunning
-        onChangePayeeRequested: payeeDialog.begin()
-        onEditSplitRequested: autoClaimSetupDialog.begin(d.currentTargets())
-        // Same accounts, every cap lifted.
-        onKeepPayingRequested: root.autoClaimTargetsSaveRequested(root.claimTargets.map(function(target) {
-            return { public_key: target.address, threshold: root.noCapThreshold }
-        }))
-    }
-
     // ---- Header ----
     RowLayout {
         Layout.fillWidth: true
         spacing: Theme.spacing.medium
 
         LogosText {
-            text: qsTr("Tickets")
+            text: qsTr("Stats")
             font.pixelSize: Theme.typography.subtitleText
             font.weight: Theme.typography.weightMedium
         }
@@ -229,22 +233,52 @@ ColumnLayout {
     }
 
     // ---- Counters ----
-    RowLayout {
+    GridLayout {
+        id: statsGrid
         Layout.fillWidth: true
         Layout.topMargin: Theme.spacing.small
-        spacing: Theme.spacing.medium
+        columns: Math.max(1, Math.min(5, Math.floor((width + columnSpacing) / (200 + columnSpacing))))
+        columnSpacing: Theme.spacing.medium
+        rowSpacing: Theme.spacing.medium
+
+        LogosStatCard {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            objectName: "miningStateCard"
+            label: qsTr("Mining")
+            value: root.controller ? root.controller.cardValue : "—"
+            valueColor: root.controller && root.controller.miningActive ? Theme.palette.success : Theme.palette.text
+            caption: root.controller ? root.controller.cardCaption : ""
+        }
+
+        LogosStatCard {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            objectName: "miningStakeCard"
+            label: qsTr("Total stake (%1)").arg(Units.SYMBOL)
+            value: root.controller && root.controller.stakeLepta.length > 0
+                   ? Units.formatPlain(root.controller.stakeLepta) : qsTr("—")
+            valueFontSizeMode: Text.HorizontalFit
+            caption: d.stakeCaption
+            labelTrailing: [
+                LogosInfoButton {
+                    title: qsTr("Total stake")
+                    dialogContentItem: InfoSections { info: InfoContent.stake }
+                }
+            ]
+        }
 
         LogosStatCard {
             Layout.fillWidth: true
             Layout.preferredWidth: 1
             objectName: "claimableTicketsCard"
-            label: qsTr("Ready to claim")
+            label: qsTr("Tickets ready to claim")
             value: root.claimableLoaded ? String(root.claimableTickets) : "—"
             flashOnChange: root.visible
             caption: d.expiryCaption
             labelTrailing: [
                 LogosInfoButton {
-                    title: qsTr("Ready to claim")
+                    title: qsTr("Tickets ready to claim")
                     dialogContentItem: InfoSections { info: InfoContent.claimableTickets }
                 }
             ]
@@ -254,13 +288,13 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.preferredWidth: 1
             objectName: "awaitingPayoutCard"
-            label: qsTr("Awaiting payout")
+            label: qsTr("Tickets awaiting payout")
             value: String(root.submittedCount + root.pendingCount)
             caption: d.awaitingPayoutCaption
             flashOnChange: root.visible
             labelTrailing: [
                 LogosInfoButton {
-                    title: qsTr("Awaiting payout")
+                    title: qsTr("Tickets awaiting payout")
                     dialogContentItem: InfoSections { info: InfoContent.awaitingPayout }
                 }
             ]
@@ -340,6 +374,19 @@ ColumnLayout {
         text: root.autoClaimMessage
         font.pixelSize: Theme.typography.secondaryText
         color: Theme.palette.error
+    }
+
+    // ---- Plan ----
+    MiningPlanPanel {
+        objectName: "miningPlan"
+        Layout.fillWidth: true
+        controller: root.controller
+        nodeRunning: root.nodeRunning
+        onChangePayeeRequested: payeeDialog.begin()
+        // Same accounts, every cap lifted.
+        onKeepPayingRequested: root.autoClaimTargetsSaveRequested(root.claimTargets.map(function(target) {
+            return { public_key: target.address, threshold: root.noCapThreshold }
+        }))
     }
 
     // Where earnings go: one account, no cap. Read when the node starts.

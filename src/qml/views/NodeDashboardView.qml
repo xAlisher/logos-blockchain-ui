@@ -9,6 +9,7 @@ import Logos.Controls
 
 import Logos.BlockchainBackend 1.0
 
+import "powDefaults.js" as PowDefaults
 import "infoContent.js" as InfoContent
 import "../Units.js" as Units
 
@@ -263,6 +264,9 @@ Item {
             const parts = [qsTr("%n note(s)", "", root.stakeNoteCount)]
             if (root.stakeAddresses.length > 1)
                 parts.push(qsTr("%n key(s)", "", root.stakeAddresses.length))
+            const share = PowDefaults.stakeSharePercent(root.stakeTotal)
+            if (share.length > 0)
+                parts.push(qsTr("%1 % of the network").arg(share))
             return parts.join(" · ")
         }
 

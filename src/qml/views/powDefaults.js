@@ -34,3 +34,16 @@ function configJson() {
         tick_seconds: claimTickSeconds
     })
 }
+
+// The network's total stake, until the node reports the live figure
+// (logos-blockchain#4328): testnet's genesis stake, about 25,200 TestToken.
+// Everyone's mining adds to the real total, so shares read a little high.
+var networkStakeLepta = 25200 * 1e9
+
+// "0.04", this stake's share of the network in percent, or "" when unknown.
+function stakeSharePercent(stakeLepta) {
+    var you = Number(stakeLepta || 0)
+    if (!(you >= 0) || String(stakeLepta || "").length === 0)
+        return ""
+    return (you / networkStakeLepta * 100).toFixed(2)
+}

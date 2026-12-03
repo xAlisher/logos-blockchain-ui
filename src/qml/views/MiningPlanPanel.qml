@@ -9,9 +9,9 @@ import Logos.Controls
 
 import "../Units.js" as Units
 
-// The top of the Mining tab (#116): what mining is doing now, then the plan behind
-// it: where earnings go, when to stop, and at which hours. The decisions live in
-// MiningController; this only shows them and edits them.
+// The mining plan (#116): where earnings go, when to stop, and at which hours.
+// Each setting reads title, description, control. The decisions live in
+// MiningController; this only shows and edits them.
 ColumnLayout {
     id: root
 
@@ -22,7 +22,6 @@ ColumnLayout {
     signal changePayeeRequested()
     // Older configs cap what auto-claim pays; this lifts the cap (restart).
     signal keepPayingRequested()
-    signal editSplitRequested()
 
     readonly property var c: root.controller
     readonly property bool ready: root.c !== null
@@ -32,72 +31,6 @@ ColumnLayout {
     function shortAddress(address) {
         const a = String(address || "")
         return a.length > 14 ? a.slice(0, 6) + "…" + a.slice(-4) : a
-    }
-
-    // ---- Status ----
-    LogosFrame {
-        objectName: "miningStatusCard"
-        Layout.fillWidth: true
-        padding: Theme.spacing.medium
-        backgroundColor: Theme.palette.backgroundSecondary
-        borderColor: "transparent"
-        radius: Theme.spacing.radiusMedium
-
-        contentItem: ColumnLayout {
-            spacing: Theme.spacing.tiny
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spacing.small
-                Rectangle {
-                    Layout.alignment: Qt.AlignVCenter
-                    width: 10; height: 10; radius: 5
-                    color: !root.ready ? Theme.palette.textTertiary
-                         : root.c.phase === "mining" && root.c.miningActive ? Theme.palette.success
-                         : root.c.phase === "capReached" || root.c.phase === "noPayee" ? Theme.palette.warning
-                         : Theme.palette.textTertiary
-                }
-                LogosText {
-                    objectName: "miningStatusLine"
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: root.ready ? root.c.statusText : ""
-                    font.weight: Theme.typography.weightBold
-                }
-            }
-
-            LogosText {
-                objectName: "miningStatusStake"
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                textFormat: Text.StyledText
-                color: Theme.palette.textSecondary
-                font.pixelSize: Theme.typography.secondaryText
-                text: !root.ready || root.c.stakeLepta.length === 0
-                      ? qsTr("Your stake shows once the node is running.")
-                      : qsTr("Your stake: <font color=\"%1\">%2</font> · %3 % of the network's")
-                            .arg(Theme.palette.primary)
-                            .arg(Units.format(root.c.stakeLepta))
-                            .arg((root.c.youShare * 100).toFixed(2))
-            }
-
-            LogosText {
-                objectName: "miningStatusGoal"
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                color: Theme.palette.textSecondary
-                font.pixelSize: Theme.typography.secondaryText
-                text: {
-                    if (!root.ready) return ""
-                    if (root.c.goalLepta < 0) return qsTr("No stop goal: mines until you stop it.")
-                    const goal = Units.format(String(root.c.goalLepta))
-                    if (root.c.goalReached) return qsTr("Goal: %1, reached.").arg(goal)
-                    return root.c.etaText.length > 0
-                           ? qsTr("Stops at %1 · %2").arg(goal).arg(root.c.etaText)
-                           : qsTr("Stops at %1").arg(goal)
-                }
-            }
-        }
     }
 
     // Older configs stop paying at a balance. Mining past it would only make
@@ -120,7 +53,6 @@ ColumnLayout {
         ]
     }
 
-    // ---- Plan ----
     LogosText {
         Layout.topMargin: Theme.spacing.small
         text: qsTr("Plan")
@@ -128,29 +60,43 @@ ColumnLayout {
         font.weight: Theme.typography.weightMedium
     }
 
+    component Setting: ColumnLayout {
+        property alias title: titleText.text
+        property alias description: descriptionText.text
+        Layout.fillWidth: true
+        spacing: Theme.spacing.tiny
+        LogosText {
+            id: titleText
+            Layout.fillWidth: true
+            font.weight: Theme.typography.weightBold
+        }
+        LogosText {
+            id: descriptionText
+            Layout.fillWidth: true
+            Layout.bottomMargin: Theme.spacing.tiny
+            visible: text.length > 0
+            wrapMode: Text.WordWrap
+            color: Theme.palette.textSecondary
+            font.pixelSize: Theme.typography.secondaryText
+        }
+    }
+
     LogosFrame {
         Layout.fillWidth: true
-        padding: Theme.spacing.medium
+        padding: Theme.spacing.large
         backgroundColor: Theme.palette.backgroundSecondary
         borderColor: "transparent"
         radius: Theme.spacing.radiusMedium
 
-        contentItem: GridLayout {
-            id: plan
-            columns: width < 560 ? 1 : 2
-            columnSpacing: Theme.spacing.large
-            rowSpacing: Theme.spacing.medium
+        contentItem: ColumnLayout {
+            // Room between settings, so each reads on its own.
+            spacing: Theme.spacing.xlarge
 
             // -- Pays into --
-            LogosText {
-                Layout.alignment: Qt.AlignTop
-                Layout.preferredWidth: plan.columns === 1 ? -1 : 110
-                text: qsTr("Pays into")
-                font.weight: Theme.typography.weightBold
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spacing.tiny
+            Setting {
+                title: qsTr("Pays into")
+                description: qsTr("Every ticket mining finds is paid here automatically. Changing it restarts the node. To fund other keys, transfer from this account.")
+
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Theme.spacing.small
@@ -172,13 +118,6 @@ ColumnLayout {
                     }
                 }
                 LogosText {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    color: Theme.palette.textTertiary
-                    font.pixelSize: Theme.typography.secondaryText
-                    text: qsTr("Every ticket mining finds is paid here automatically. Changing it restarts the node. To fund other keys, transfer from this account.")
-                }
-                LogosText {
                     objectName: "miningSplitNote"
                     Layout.fillWidth: true
                     visible: root.ready && root.c.splitPayees
@@ -190,15 +129,10 @@ ColumnLayout {
             }
 
             // -- Stop at --
-            LogosText {
-                Layout.alignment: Qt.AlignTop
-                Layout.preferredWidth: plan.columns === 1 ? -1 : 110
-                text: qsTr("Stop at")
-                font.weight: Theme.typography.weightBold
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spacing.small
+            Setting {
+                title: qsTr("Stop at")
+                description: qsTr("Mining stops by itself once your stake reaches this.")
+
                 LogosComboBox {
                     objectName: "miningGoalMode"
                     Layout.fillWidth: true
@@ -207,11 +141,11 @@ ColumnLayout {
                     onActivated: function(index) { if (root.ready) root.c.setGoalMode(index) }
                 }
 
-                // Share
                 RowLayout {
                     Layout.fillWidth: true
+                    Layout.topMargin: Theme.spacing.small
                     visible: root.ready && root.c.goalMode === 1
-                    spacing: Theme.spacing.small
+                    spacing: Theme.spacing.medium
                     LogosSlider {
                         objectName: "miningGoalShare"
                         Layout.fillWidth: true
@@ -234,11 +168,11 @@ ColumnLayout {
                     }
                 }
 
-                // Balance
                 LogosTextField {
                     id: goalBalanceField
                     objectName: "miningGoalBalance"
                     Layout.fillWidth: true
+                    Layout.topMargin: Theme.spacing.small
                     visible: root.ready && root.c.goalMode === 2
                     placeholderText: qsTr("Stake to reach (%1)").arg(Units.SYMBOL)
                     validator: RegularExpressionValidator { regularExpression: Units.inputRegExp(Qt.locale()) }
@@ -256,6 +190,19 @@ ColumnLayout {
                 }
 
                 LogosText {
+                    objectName: "miningGoalEta"
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.spacing.tiny
+                    visible: text.length > 0
+                    wrapMode: Text.WordWrap
+                    color: Theme.palette.textSecondary
+                    font.pixelSize: Theme.typography.secondaryText
+                    text: !root.ready || root.c.goalLepta < 0 ? ""
+                          : root.c.goalReached ? qsTr("Reached.")
+                          : root.c.etaText.charAt(0).toUpperCase() + root.c.etaText.slice(1) + "."
+                }
+
+                LogosText {
                     Layout.fillWidth: true
                     visible: root.ready && root.c.goalMode === 1 && root.c.networkStakeEstimated
                     wrapMode: Text.WordWrap
@@ -266,40 +213,38 @@ ColumnLayout {
             }
 
             // -- When --
-            LogosText {
-                Layout.alignment: Qt.AlignTop
-                Layout.preferredWidth: plan.columns === 1 ? -1 : 110
-                text: qsTr("When")
-                font.weight: Theme.typography.weightBold
-            }
-            GridLayout {
-                id: when
-                Layout.fillWidth: true
-                columns: width < 420 ? 1 : 3
-                columnSpacing: Theme.spacing.small
-                rowSpacing: Theme.spacing.small
-                LogosComboBox {
-                    objectName: "miningScheduleMode"
+            Setting {
+                title: qsTr("When")
+                description: qsTr("Mining runs only in these hours, in your computer's time.")
+
+                GridLayout {
                     Layout.fillWidth: true
-                    model: [qsTr("Any time"), qsTr("Only between")]
-                    currentIndex: root.ready ? root.c.scheduleMode : 0
-                    onActivated: function(index) { if (root.ready) root.c.setScheduleMode(index) }
-                }
-                LogosComboBox {
-                    objectName: "miningScheduleFrom"
-                    Layout.fillWidth: true
-                    visible: root.ready && root.c.scheduleMode === 1
-                    model: [...Array(24).keys()].map(h => root.ready ? root.c.hourLabel(h) : "")
-                    currentIndex: root.ready ? root.c.fromHour : 22
-                    onActivated: function(index) { if (root.ready) root.c.setHours(index, root.c.toHour) }
-                }
-                LogosComboBox {
-                    objectName: "miningScheduleTo"
-                    Layout.fillWidth: true
-                    visible: root.ready && root.c.scheduleMode === 1
-                    model: [...Array(24).keys()].map(h => qsTr("to %1").arg(root.ready ? root.c.hourLabel(h) : ""))
-                    currentIndex: root.ready ? root.c.toHour : 7
-                    onActivated: function(index) { if (root.ready) root.c.setHours(root.c.fromHour, index) }
+                    columns: width < 420 ? 1 : 3
+                    columnSpacing: Theme.spacing.small
+                    rowSpacing: Theme.spacing.small
+                    LogosComboBox {
+                        objectName: "miningScheduleMode"
+                        Layout.fillWidth: true
+                        model: [qsTr("Any time"), qsTr("Only between")]
+                        currentIndex: root.ready ? root.c.scheduleMode : 0
+                        onActivated: function(index) { if (root.ready) root.c.setScheduleMode(index) }
+                    }
+                    LogosComboBox {
+                        objectName: "miningScheduleFrom"
+                        Layout.fillWidth: true
+                        visible: root.ready && root.c.scheduleMode === 1
+                        model: [...Array(24).keys()].map(h => root.ready ? root.c.hourLabel(h) : "")
+                        currentIndex: root.ready ? root.c.fromHour : 22
+                        onActivated: function(index) { if (root.ready) root.c.setHours(index, root.c.toHour) }
+                    }
+                    LogosComboBox {
+                        objectName: "miningScheduleTo"
+                        Layout.fillWidth: true
+                        visible: root.ready && root.c.scheduleMode === 1
+                        model: [...Array(24).keys()].map(h => qsTr("to %1").arg(root.ready ? root.c.hourLabel(h) : ""))
+                        currentIndex: root.ready ? root.c.toHour : 7
+                        onActivated: function(index) { if (root.ready) root.c.setHours(root.c.fromHour, index) }
+                    }
                 }
             }
         }
