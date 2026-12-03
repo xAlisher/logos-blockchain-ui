@@ -666,10 +666,10 @@ Rectangle {
                 LogosButton {
                     id: fundMiningButton
                     objectName: "fundMiningButton"
-                    text: miningController.wanted ? qsTr("Stop mining") : qsTr("Start mining")
+                    text: miningController.buttonText
                     enabled: opPage.nodeRunning || miningController.wanted
                     LogosToolTip {
-                        text: miningController.statusText
+                        text: miningController.buttonTip
                         placement: LogosToolTip.Placement.Bottom
                         visible: fundMiningButton.hovered
                     }

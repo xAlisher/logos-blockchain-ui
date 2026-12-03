@@ -213,6 +213,25 @@ Item {
                : qsTr("Starting…")
     }
 
+    // The header button. While mining waits (hours, goal, catching up) it names
+    // the wait instead of offering "Stop mining" for mining that isn't running;
+    // pressing it still turns mining off, the one way to cancel the wait.
+    readonly property bool waiting: s.wanted && !root.miningActive
+    readonly property string buttonText: {
+        if (!s.wanted) return qsTr("Start mining")
+        if (root.miningActive) return qsTr("Stop mining")
+        switch (root.phase) {
+        case "outsideHours": return qsTr("Scheduled")
+        case "goalReached": return qsTr("Goal reached")
+        case "catchingUp": return qsTr("Waiting for sync")
+        case "mining": return qsTr("Starting…")
+        }
+        return qsTr("Paused")
+    }
+    readonly property string buttonTip: root.waiting
+        ? root.statusText + " " + qsTr("Press to turn mining off.")
+        : root.statusText
+
     property double lastRequestMs: 0
     property double lastArmMs: 0
     function evaluate() {
