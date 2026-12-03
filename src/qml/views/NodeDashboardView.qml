@@ -785,9 +785,9 @@ Item {
                                 busyLabel: qsTr("Syncing…")
                             },
                             LogosStage {
-                                label: qsTr("Funded")               
-                                busyLabel: root.miningActive ? qsTr("Funding")
-                                                       : qsTr("Fund your wallet")
+                                label: qsTr("Mined")
+                                busyLabel: root.miningActive ? qsTr("Mining…")
+                                                       : qsTr("Start mining")
                             },
                             LogosStage {
                                 label: qsTr("Aged")

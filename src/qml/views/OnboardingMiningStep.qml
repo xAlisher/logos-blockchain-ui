@@ -114,7 +114,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 visible: !autoClaimSwitch.checked
-                text: qsTr("Off. Mining still works — press Fund on the node screen — and "
+                text: qsTr("Off. Mining still works — press Start mining on the node screen — and "
                            + "your mining settings below are still written. You claim the "
                            + "rewards yourself from the Rewards tab.")
                 color: Theme.palette.textTertiary
