@@ -160,16 +160,15 @@ ColumnLayout {
                         Layout.minimumWidth: 0
                         elide: Text.ElideRight
                         text: !root.ready ? ""
-                              : root.c.splitPayees ? qsTr("%n account(s), split", "", root.c.claimTargets.length)
                               : root.c.payeeAddress.length > 0
                                 ? (root.c.payeeName.length > 0 ? root.c.payeeName + " · " : "") + root.shortAddress(root.c.payeeAddress)
                               : root.c.powStatusKnown ? qsTr("No account yet") : qsTr("Shown once the node is online")
                     }
                     LogosButton {
                         objectName: "miningChangePayee"
-                        text: root.ready && root.c.splitPayees ? qsTr("Edit") : (root.ready && root.c.noPayee ? qsTr("Choose") : qsTr("Change"))
+                        text: root.ready && root.c.noPayee ? qsTr("Choose") : qsTr("Change")
                         enabled: root.nodeRunning
-                        onClicked: root.ready && root.c.splitPayees ? root.editSplitRequested() : root.changePayeeRequested()
+                        onClicked: root.changePayeeRequested()
                     }
                 }
                 LogosText {
@@ -177,7 +176,16 @@ ColumnLayout {
                     wrapMode: Text.WordWrap
                     color: Theme.palette.textTertiary
                     font.pixelSize: Theme.typography.secondaryText
-                    text: qsTr("Every ticket mining finds is paid here automatically. Changing it restarts the node.")
+                    text: qsTr("Every ticket mining finds is paid here automatically. Changing it restarts the node. To fund other keys, transfer from this account.")
+                }
+                LogosText {
+                    objectName: "miningSplitNote"
+                    Layout.fillWidth: true
+                    visible: root.ready && root.c.splitPayees
+                    wrapMode: Text.WordWrap
+                    color: Theme.palette.warning
+                    font.pixelSize: Theme.typography.secondaryText
+                    text: root.ready ? qsTr("Set up earlier to split between %n account(s). Change pays one account only.", "", root.c.claimTargets.length) : ""
                 }
             }
 
