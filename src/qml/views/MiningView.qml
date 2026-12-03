@@ -79,14 +79,13 @@ ColumnLayout {
     function autoClaimSetupFailed(message) {
         autoClaimSetupDialog.busy = false
         autoClaimSetupDialog.errorMessage = message
-        payeeDialog.busy = false
-        payeeDialog.errorMessage = message
+        miningPlan.payeeBusy = false
+        miningPlan.payeeError = message
     }
     function autoClaimSetupFinished() {
         autoClaimSetupDialog.busy = false
         autoClaimSetupDialog.close()
-        payeeDialog.busy = false
-        payeeDialog.close()
+        miningPlan.payeeSaved()
     }
     signal autoClaimToggled(bool enabled)
     // Set only when the node refused a toggle, whose switch would otherwise stay
@@ -335,7 +334,7 @@ ColumnLayout {
         severity: LogosNotice.Warning
         title: qsTr("%n ticket(s) not being paid", "", root.claimableTickets)
         message: (d.expiryCaption.length > 0 ? d.expiryCaption + ". " : "")
-                 + qsTr("Unpaid tickets expire. Pay them now, or keep paying from the plan above.")
+                 + qsTr("Unpaid tickets expire. Pay them now, or keep paying from the plan below.")
         actions: [
             LogosButton {
                 objectName: "payTicketsNow"
@@ -378,90 +377,21 @@ ColumnLayout {
 
     // ---- Plan ----
     MiningPlanPanel {
+        id: miningPlan
         objectName: "miningPlan"
         Layout.fillWidth: true
         controller: root.controller
         nodeRunning: root.nodeRunning
-        onChangePayeeRequested: payeeDialog.begin()
+        accounts: root.accounts
+        accountBalances: root.accountBalances
+        // One account, no cap. Read when the node starts.
+        onPayeeSaveRequested: function(address) {
+            root.autoClaimTargetsSaveRequested([{ public_key: address, threshold: root.noCapThreshold }])
+        }
         // Same accounts, every cap lifted.
         onKeepPayingRequested: root.autoClaimTargetsSaveRequested(root.claimTargets.map(function(target) {
             return { public_key: target.address, threshold: root.noCapThreshold }
         }))
-    }
-
-    // Where earnings go: one account, no cap. Read when the node starts.
-    LogosDialog {
-        id: payeeDialog
-        objectName: "miningPayeeDialog"
-
-        property bool busy: false
-        property string errorMessage: ""
-        property string picked: ""
-
-        function begin() {
-            payeeDialog.errorMessage = ""
-            payeeDialog.busy = false
-            payeeDialog.picked = root.controller && root.controller.payeeAddress.length > 0
-                                 ? root.controller.payeeAddress
-                                 : (root.controller ? root.controller.defaultPayeeAddress : "")
-            payeeDialog.open()
-        }
-
-        readonly property Item hostOverlay: Overlay.overlay
-        parent: hostOverlay
-        anchors.centerIn: parent
-        modal: true
-        width: hostOverlay ? Math.min(480, hostOverlay.width - 2 * Theme.spacing.xxlarge) : 480
-        title: qsTr("Where earnings go")
-
-        contentItem: ColumnLayout {
-            spacing: Theme.spacing.small
-            LogosText {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                color: Theme.palette.textSecondary
-                font.pixelSize: Theme.typography.secondaryText
-                text: qsTr("Every ticket mining finds is paid into this account, for as long as mining runs. The node restarts to pick it up.")
-            }
-            AccountComboBox {
-                objectName: "miningPayeeCombo"
-                Layout.fillWidth: true
-                model: root.accounts
-                address: payeeDialog.picked
-                onPicked: function(address) { payeeDialog.picked = address }
-                displayText: currentIndex >= 0 ? currentText : qsTr("Pick an account")
-            }
-            LogosText {
-                Layout.fillWidth: true
-                visible: payeeDialog.errorMessage.length > 0
-                wrapMode: Text.WordWrap
-                color: Theme.palette.error
-                font.pixelSize: Theme.typography.secondaryText
-                text: payeeDialog.errorMessage
-            }
-        }
-
-        leftActions: [
-            LogosButton {
-                objectName: "miningPayeeCancel"
-                text: qsTr("Cancel")
-                enabled: !payeeDialog.busy
-                onClicked: payeeDialog.close()
-            }
-        ]
-        rightActions: [
-            LogosButton {
-                objectName: "miningPayeeSave"
-                variant: LogosButton.Variant.Primary
-                text: payeeDialog.busy ? qsTr("Saving…") : qsTr("Save & restart")
-                enabled: !payeeDialog.busy && payeeDialog.picked.length > 0
-                onClicked: {
-                    payeeDialog.busy = true
-                    payeeDialog.errorMessage = ""
-                    root.autoClaimTargetsSaveRequested([{ public_key: payeeDialog.picked, threshold: root.noCapThreshold }])
-                }
-            }
-        ]
     }
 
     AutoClaimSetupDialog {

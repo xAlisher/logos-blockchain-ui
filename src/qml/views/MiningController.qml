@@ -48,12 +48,15 @@ Item {
     readonly property int fromHour: s.fromHour
     readonly property int toHour: s.toHour
 
-    function setWanted(on) { s.wanted = on; s.wantedKnown = true; root.lastRequestMs = 0; root.evaluate() }
-    function setGoalMode(mode) { s.goalMode = mode; root.evaluate() }
-    function setSharePercent(p) { s.sharePercent = p; root.evaluate() }
-    function setGoalBalance(lepta) { s.goalBalanceLepta = lepta; root.evaluate() }
-    function setScheduleMode(mode) { s.scheduleMode = mode; root.evaluate() }
-    function setHours(from, to) { s.fromHour = from; s.toHour = to; root.evaluate() }
+    // A choice the user just made applies now: it skips the wait between
+    // start/stop requests, which only guards against the node's status lagging.
+    function applyNow() { root.lastRequestMs = 0; root.evaluate() }
+    function setWanted(on) { s.wanted = on; s.wantedKnown = true; root.applyNow() }
+    function setGoalMode(mode) { s.goalMode = mode; root.applyNow() }
+    function setSharePercent(p) { s.sharePercent = p; root.applyNow() }
+    function setGoalBalance(lepta) { s.goalBalanceLepta = lepta; root.applyNow() }
+    function setScheduleMode(mode) { s.scheduleMode = mode; root.applyNow() }
+    function setHours(from, to) { s.fromHour = from; s.toHour = to; root.applyNow() }
 
     Settings {
         id: s
