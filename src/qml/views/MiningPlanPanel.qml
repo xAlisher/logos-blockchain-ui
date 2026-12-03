@@ -29,10 +29,19 @@ ColumnLayout {
     property string stakeLepta: ""        // this node's stake (aged leader notes), lepta
     property var claimsModel: null        // mining claims: { value (lepta), slot }
     property string timeInfoJson: ""      // for the current slot
+    // Auto-claim's targets, as MiningView has them: { thresholdLepta, balanceLepta,
+    // balanceKnown, reached, noCap }. Mined tickets reach the stake only through claims,
+    // so the plan checks the claims don't stop before it does.
+    property var claimTargets: []
 
     // --- Out ---
     signal startMiningRequested()
     signal stopMiningRequested()
+    signal changeTargetsRequested()
+
+    // The plan's target: a share of the stake, or none (mine until the schedule or
+    // the user stops it).
+    readonly property bool noLimit: plan.targetMode === 1
 
     // Testnet genesis stake, about 25,200 TestToken; replaced by the live total once
     // the node reports it.
@@ -43,7 +52,21 @@ ColumnLayout {
     readonly property double targetLepta: Math.round(root.networkStakeLepta * root.share)
     readonly property double youLepta: Number(root.stakeLepta || 0)
     readonly property double youShare: root.networkStakeLepta > 0 ? root.youLepta / root.networkStakeLepta : 0
-    readonly property bool reached: root.youLepta >= root.targetLepta
+    readonly property bool reached: !root.noLimit && root.youLepta >= root.targetLepta
+
+    // How much more auto-claim pays before every target holds its threshold; -1 when
+    // a target has no cap. Unknown balances count as empty.
+    readonly property double claimRoomLepta: {
+        let room = 0
+        for (const t of (root.claimTargets || [])) {
+            if (t.noCap) return -1
+            room += Math.max(0, Number(t.thresholdLepta || 0) - (t.balanceKnown ? Number(t.balanceLepta || 0) : 0))
+        }
+        return room
+    }
+    // The plan wants more mined than auto-claim will pay out: the rest would expire.
+    readonly property bool claimsStopFirst: plan.enabled && !root.reached && root.claimRoomLepta >= 0
+        && (root.noLimit || root.claimRoomLepta < root.targetLepta - root.youLepta)
 
     readonly property double currentSlot: {
         try { return Number(JSON.parse(root.timeInfoJson || "{}").current_slot || 0) } catch (e) { return 0 }
@@ -96,7 +119,7 @@ ColumnLayout {
         const want = root.inSchedule() && !root.reached
         root.statusText = root.reached ? qsTr("Paused: target reached.")
                         : !root.inSchedule() ? qsTr("Paused until %1.").arg(root.hourLabel(plan.fromHour))
-                        : root.synced ? qsTr("Mining toward the target.")
+                        : root.synced ? (root.noLimit ? qsTr("Mining.") : qsTr("Mining toward the target."))
                         : qsTr("Will start once the node has caught up.")
         if (want === root.miningActive) return
         if (Date.now() - root.lastRequestMs < 60000) return
@@ -111,6 +134,7 @@ ColumnLayout {
         category: "blockchain_ui/miningPlan"
         property bool enabled: false
         property double sharePercent: 0.5
+        property int targetMode: 0        // 0 a share of the stake, 1 no limit
         property int scheduleMode: 0      // 0 any time, 1 between fromHour and toHour
         property int fromHour: 22
         property int toHour: 7
@@ -138,6 +162,7 @@ ColumnLayout {
         target: plan
         function onEnabledChanged() { root.lastRequestMs = 0; root.evaluate() }
         function onSharePercentChanged() { root.evaluate() }
+        function onTargetModeChanged() { root.evaluate() }
         function onScheduleModeChanged() { root.evaluate() }
         function onFromHourChanged() { root.evaluate() }
         function onToHourChanged() { root.evaluate() }
@@ -195,9 +220,27 @@ ColumnLayout {
         contentItem: ColumnLayout {
             spacing: Theme.spacing.small
 
+            LogosComboBox {
+                objectName: "miningPlanTargetMode"
+                Layout.fillWidth: true
+                model: [qsTr("Until I hold a share of the stake"), qsTr("No limit: until I stop it")]
+                currentIndex: plan.targetMode
+                onActivated: plan.targetMode = currentIndex
+            }
+
+            LogosText {
+                Layout.fillWidth: true
+                visible: root.noLimit
+                wrapMode: Text.WordWrap
+                color: Theme.palette.textSecondary
+                font.pixelSize: Theme.typography.secondaryText
+                text: qsTr("Mining runs whenever the schedule allows, with no target to stop at.")
+            }
+
             // Label and amount side by side; stacked when narrow.
             GridLayout {
                 id: targetRow
+                visible: !root.noLimit
                 Layout.fillWidth: true
                 columns: width < 420 ? 1 : 2
                 rowSpacing: Theme.spacing.tiny
@@ -222,6 +265,7 @@ ColumnLayout {
             LogosSlider {
                 id: shareSlider
                 objectName: "miningPlanShare"
+                visible: !root.noLimit
                 Layout.fillWidth: true
                 from: 0.01
                 to: 2
@@ -248,6 +292,7 @@ ColumnLayout {
 
             LogosText {
                 objectName: "miningPlanReach"
+                visible: !root.noLimit
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 font.pixelSize: Theme.typography.secondaryText
@@ -256,13 +301,40 @@ ColumnLayout {
 
             LogosText {
                 Layout.fillWidth: true
-                visible: root.networkStakeEstimated
+                visible: root.networkStakeEstimated && !root.noLimit
                 wrapMode: Text.WordWrap
                 color: Theme.palette.textTertiary
                 font.pixelSize: Theme.typography.secondaryText
                 text: qsTr("Amounts use the genesis stake (about 25,200 TestToken) until the node reports the live total, which grows as everyone mines.")
             }
         }
+    }
+
+    // Tickets turn into stake only when claimed; auto-claim stops once every target
+    // holds its threshold, and anything mined after that expires.
+    LogosNotice {
+        objectName: "miningPlanClaimsStop"
+        Layout.fillWidth: true
+        shown: root.claimsStopFirst
+        severity: LogosNotice.Warning
+        title: qsTr("Auto-claim stops before this plan does")
+        message: root.claimTargets.length === 0
+                 ? qsTr("Nothing auto-claims what this plan mines, so tickets expire unclaimed. Choose an account to pay.")
+                 : root.claimRoomLepta <= 0
+                 ? qsTr("Every account it pays already holds its threshold, so tickets this plan mines expire unclaimed. Raise a threshold or set No cap.")
+                 : root.noLimit
+                 ? qsTr("Its targets take %1 more, then tickets expire unclaimed. Raise a threshold or set No cap.")
+                       .arg(Units.format(String(root.claimRoomLepta)))
+                 : qsTr("Its targets take %1 more; this plan needs %2. Raise a threshold or set No cap.")
+                       .arg(Units.format(String(root.claimRoomLepta)))
+                       .arg(Units.format(String(Math.max(0, root.targetLepta - root.youLepta))))
+        actions: [
+            LogosButton {
+                objectName: "miningPlanChangeTargets"
+                text: qsTr("Change targets")
+                onClicked: root.changeTargetsRequested()
+            }
+        ]
     }
 
     // ---- Schedule ----

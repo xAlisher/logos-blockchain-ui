@@ -311,8 +311,19 @@ ColumnLayout {
         stakeLepta: root.stakeLepta
         claimsModel: root.claimsModel
         timeInfoJson: root.timeInfoJson
+        claimTargets: root.claimTargets
         onStartMiningRequested: root.planStartMiningRequested()
         onStopMiningRequested: root.planStopMiningRequested()
+        // The same editor auto-claim's switch opens, starting from today's targets.
+        onChangeTargetsRequested: {
+            if (root.claimTargets.length === 0) {
+                autoClaimSetupDialog.begin()
+                return
+            }
+            autoClaimSetupDialog.begin(root.claimTargets.map(function(target) {
+                return { public_key: target.address, threshold: target.thresholdLepta }
+            }))
+        }
     }
 
     // ---- Auto-claim ----
