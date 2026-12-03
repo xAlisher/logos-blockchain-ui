@@ -42,9 +42,6 @@ ColumnLayout {
     property bool claimSuccess: false
     property string claimMessage: ""
     property string autoClaimMessage: ""
-    property string claimAccount: ""
-    readonly property string claimAddress: accountCombo.currentIndex >= 0
-                                           ? String(accountCombo.currentValue || "") : ""
 
     // ---- PoW runtime state ----
     property bool miningActive: false
@@ -319,7 +316,7 @@ ColumnLayout {
         objectName: "payNowResultText"
         Layout.fillWidth: true
         wrapMode: TextEdit.Wrap
-        visible: root.claimMessage.length > 0 && !moreSection.visible
+        visible: root.claimMessage.length > 0
         text: root.claimMessage
         font.pixelSize: Theme.typography.secondaryText
         color: root.claimSuccess ? Theme.palette.success : Theme.palette.error
@@ -333,14 +330,6 @@ ColumnLayout {
         title: qsTr("This chain pays no mining rewards")
         message: qsTr("The node reports PoW rewards as disabled for this deployment, so "
                       + "mining here produces nothing to claim.")
-    }
-
-    // ---- More: paying by hand, and auto-claim's own details ----
-    LogosButton {
-        objectName: "miningMoreToggle"
-        Layout.topMargin: Theme.spacing.small
-        text: moreSection.visible ? qsTr("Less") : qsTr("More: pay by hand, auto-claim details")
-        onClicked: moreSection.visible = !moreSection.visible
     }
 
     LogosSelectableText {
@@ -437,170 +426,6 @@ ColumnLayout {
             autoClaimSetupDialog.busy = true
             autoClaimSetupDialog.errorMessage = ""
             root.autoClaimTargetsSaveRequested(targets)
-        }
-    }
-
-    ColumnLayout {
-        id: moreSection
-        objectName: "miningMoreSection"
-        Layout.fillWidth: true
-        visible: false
-        spacing: root.spacing
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Theme.spacing.small
-            LogosText {
-                text: qsTr("Auto-claim")
-                font.pixelSize: Theme.typography.subtitleText
-                font.weight: Theme.typography.weightMedium
-            }
-            LogosInfoButton {
-                Layout.alignment: Qt.AlignVCenter
-                title: qsTr("Auto-claim")
-                dialogContentItem: InfoSections { info: InfoContent.autoClaim }
-            }
-            Item { Layout.fillWidth: true }
-            LogosText {
-                text: (root.autoClaimArmed ? qsTr("On") : qsTr("Off"))
-                      + (root.autoClaimTick > 0
-                         ? " · " + (root.autoClaimTickUnit === "slots"
-                                    ? qsTr("every %n slot(s)", "", root.autoClaimTick)
-                                    : qsTr("every %n second(s)", "", root.autoClaimTick))
-                         : "")
-                color: Theme.palette.textTertiary
-                font.pixelSize: Theme.typography.secondaryText
-            }
-            LogosButton {
-                objectName: "editClaimTargets"
-                text: qsTr("Edit targets")
-                enabled: root.nodeRunning
-                onClicked: root.claimTargets.length === 0 ? autoClaimSetupDialog.begin()
-                                                          : autoClaimSetupDialog.begin(d.currentTargets())
-            }
-        }
-
-        Repeater {
-            model: root.claimTargets
-
-            delegate: RowLayout {
-                id: targetRow
-
-                required property var modelData
-
-                readonly property string accountName: d.accountName(targetRow.modelData.address)
-
-                Layout.fillWidth: true
-                spacing: Theme.spacing.small
-
-                LogosText {
-                    objectName: "claimTargetAccount"
-                    visible: targetRow.accountName.length > 0
-                    text: targetRow.accountName
-                    font.pixelSize: Theme.typography.secondaryText
-                    color: Theme.palette.textSecondary
-                }
-
-                LogosText {
-                    objectName: "claimTargetAddress"
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    text: targetRow.modelData.address
-                    elide: Text.ElideMiddle
-                    font.family: Theme.typography.mono
-                    font.pixelSize: Theme.typography.secondaryText
-                    color: Theme.palette.textSecondary
-                }
-
-                LogosBadge {
-                    objectName: "claimTargetReachedBadge"
-                    visible: targetRow.modelData.reached === true
-                    text: qsTr("Threshold reached")
-                    color: Theme.palette.textTertiary
-                }
-
-                LogosText {
-                    objectName: "claimTargetBalance"
-                    text: {
-                        const balance = targetRow.modelData.balanceKnown
-                                        ? Units.compact(targetRow.modelData.balanceLepta)
-                                        : qsTr("—")
-                        return targetRow.modelData.noCap
-                               ? qsTr("%1 · no cap").arg(balance)
-                               : qsTr("%1 / %2").arg(balance)
-                                                .arg(Units.compact(targetRow.modelData.thresholdLepta))
-                    }
-                    font.pixelSize: Theme.typography.secondaryText
-                    color: Theme.palette.text
-                }
-            }
-        }
-
-        // ---- Pay by hand ----
-        ColumnLayout {
-            objectName: "manualClaimSection"
-            Layout.fillWidth: true
-            spacing: root.spacing
-
-            LogosText {
-                Layout.topMargin: Theme.spacing.small
-                text: qsTr("Pay by hand")
-                font.pixelSize: Theme.typography.subtitleText
-                font.weight: Theme.typography.weightMedium
-            }
-
-            LogosText {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: root.autoClaimArmed
-                      ? qsTr("Auto-claim pays tickets as they come, so there is rarely anything left here. This pays what is ready now into the account you pick.")
-                      : qsTr("Pays the tickets mined so far into the account you pick.")
-                font.pixelSize: Theme.typography.secondaryText
-                color: Theme.palette.textSecondary
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spacing.small
-
-                AccountComboBox {
-                    id: accountCombo
-                    objectName: "claimAccountCombo"
-                    Layout.fillWidth: true
-                    enabled: root.nodeRunning && !root.claimBusy
-                    model: root.accounts
-                    address: root.claimAccount
-                    onPicked: function(address) { root.claimAccount = address }
-                    displayText: currentIndex >= 0 ? currentText : qsTr("Pick the account to pay")
-                }
-
-                LogosButton {
-                    objectName: "clearClaimAccountButton"
-                    text: qsTr("Clear")
-                    visible: accountCombo.currentIndex >= 0
-                    enabled: !root.claimBusy
-                    onClicked: root.claimAccount = ""
-                }
-
-                LogosButton {
-                    objectName: "claimNowButton"
-                    variant: LogosButton.Variant.Primary
-                    text: root.claimBusy ? qsTr("Claiming…") : qsTr("Claim")
-                    enabled: root.nodeRunning && !root.claimBusy && root.claimableTickets > 0
-                             && root.claimAddress.length > 0
-                    onClicked: root.claimRequested(root.claimAddress)
-                }
-            }
-
-            LogosSelectableText {
-                Layout.fillWidth: true
-                objectName: "claimResultText"
-                wrapMode: TextEdit.Wrap
-                visible: root.claimMessage.length > 0
-                text: root.claimMessage
-                font.pixelSize: Theme.typography.secondaryText
-                color: root.claimSuccess ? Theme.palette.success : Theme.palette.error
-            }
         }
     }
 
