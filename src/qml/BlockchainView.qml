@@ -380,6 +380,29 @@ Rectangle {
         }
     }
 
+    // Whether the node should be mining, from the user's wish and the plan (#116).
+    MiningController {
+        id: miningController
+        nodeRunning: opPage.nodeRunning
+        synced: monitor.synced
+        miningActive: opPage.miningActive
+        powStatusKnown: root.backend ? root.backend.powStatusKnown : false
+        autoClaimArmed: root.backend ? root.backend.autoClaimArmed : false
+        autoClaimSelfDisarmed: root.backend ? root.backend.autoClaimSelfDisarmed : false
+        claimTargets: root.backend ? root.backend.powClaimTargets : []
+        accounts: root.backend ? root.backend.accountRows : []
+        stakeLepta: root.backend ? root.backend.stakeTotal : ""
+        claimsModel: root.miningClaimsModel
+        timeInfoJson: monitor.timeInfoJson
+        onStartMiningRequested: if (root.backend) logos.watch(root.backend.powStartMining(),
+            function (r) { if (!r.success) _d.miningError = _d.errorText(r.error) },
+            function (e) { _d.miningError = _d.errorText(e) })
+        onStopMiningRequested: if (root.backend) logos.watch(root.backend.powStopMining(),
+            function (r) { if (!r.success) _d.miningError = _d.errorText(r.error) },
+            function (e) { _d.miningError = _d.errorText(e) })
+        onArmAutoClaimRequested: _d.setAutoClaim(true)
+    }
+
     QtObject {
         id: _d
 
@@ -638,38 +661,21 @@ Rectangle {
                 // is what PoS stakes from — so this is how a fresh node funds
                 // itself. Secondary next to the node control: starting the node
                 // is still the primary action on this header.
+                // Start/stop is the user's wish; MiningController turns it into
+                // mining at the right times (catching up, schedule, goal).
                 LogosButton {
                     id: fundMiningButton
                     objectName: "fundMiningButton"
-                    text: opPage.miningActive ? qsTr("Stop Mining") : qsTr("Fund")
-                    // Mining against a chain we haven't caught up with burns CPU
-                    // for nothing: a ticket is anchored to a recent block hash
-                    // and expires outside the acceptance window. Stopping stays
-                    // available either way — a node that falls behind while
-                    // mining must not trap the user with the CPU still pinned.
-                    enabled: opPage.nodeRunning && (opPage.miningActive || monitor.synced)
-                    // The one thing the button cannot say for itself. The
-                    // prototype assumed mining stopped at a funding target; this
-                    // build has no target and does not stop. What that costs is
-                    // spelled out on the Mining tab rather than crammed in here.
+                    text: miningController.buttonText
+                    enabled: opPage.nodeRunning || miningController.wanted
                     LogosToolTip {
-                        text: qsTr("Mining runs until you stop it")
+                        text: miningController.buttonTip
                         placement: LogosToolTip.Placement.Bottom
                         visible: fundMiningButton.hovered
                     }
                     onClicked: {
-                        if (!root.backend)
-                            return
                         _d.miningError = ""
-                        logos.watch(
-                            opPage.miningActive ? root.backend.powStopMining()
-                                          : root.backend.powStartMining(),
-                            function(result) {
-                                if (!result.success)
-                                    _d.miningError = _d.errorText(result.error)
-                            },
-                            function(error) { _d.miningError = _d.errorText(error) }
-                        )
+                        miningController.setWanted(!miningController.wanted)
                     }
                 }
 
@@ -975,6 +981,9 @@ Rectangle {
                     nodeOffReason: root.nodeOffReason
                     timeInfoJson: monitor.timeInfoJson
                     accounts: root.backend ? root.backend.accountRows : []
+                    controller: miningController
+                    stakeNoteCount: root.backend ? root.backend.stakeNoteCount : 0
+                    stakeAddresses: root.backend ? root.backend.stakeAddresses : []
 
                     claimableTickets: root.backend ? root.backend.claimableTickets : 0
                     soonestExpirySlots: root.backend ? root.backend.soonestExpirySlots : -1

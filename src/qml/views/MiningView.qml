@@ -10,6 +10,7 @@ import Logos.Controls
 import "../controls"
 import "../Units.js" as Units
 import "infoContent.js" as InfoContent
+import "powDefaults.js" as PowDefaults
 
 // Proof-of-Work mining and claiming.
 //
@@ -42,9 +43,6 @@ ColumnLayout {
     property bool claimSuccess: false
     property string claimMessage: ""
     property string autoClaimMessage: ""
-    property string claimAccount: ""
-    readonly property string claimAddress: accountCombo.currentIndex >= 0
-                                           ? String(accountCombo.currentValue || "") : ""
 
     // ---- PoW runtime state ----
     property bool miningActive: false
@@ -68,24 +66,30 @@ ColumnLayout {
         root.nodeRunning && root.powStatusKnown && root.claimTargets.length === 0
 
     signal claimRequested(string addressHex)
+    // MiningController (#116): whether mining should run, and the plan behind it.
+    property var controller: null
+    // The Total stake card, as on the Node tab.
+    property int stakeNoteCount: 0
+    property var stakeAddresses: []
     signal autoClaimTargetsSaveRequested(var targets)
+    // An auto-claim target with no cap: every ticket is paid while mining runs.
+    readonly property string noCapThreshold: "18446744073709551615"
 
     // The page reports back on a save from the setup dialog.
     function autoClaimSetupFailed(message) {
         autoClaimSetupDialog.busy = false
         autoClaimSetupDialog.errorMessage = message
+        miningPlan.payeeBusy = false
+        miningPlan.payeeError = message
     }
     function autoClaimSetupFinished() {
         autoClaimSetupDialog.busy = false
         autoClaimSetupDialog.close()
+        miningPlan.payeeSaved()
     }
     signal autoClaimToggled(bool enabled)
     // Set only when the node refused a toggle, whose switch would otherwise stay
     // where it was put.
-    onAutoClaimMessageChanged: {
-        if (root.autoClaimMessage.length > 0)
-            autoClaimSwitch.checked = Qt.binding(function() { return root.autoClaimArmed })
-    }
 
     // ---- Claim history ----
     // Remoted ClaimsModel scoped to mining. Null until the replica resolves.
@@ -157,6 +161,29 @@ ColumnLayout {
             return ""
         }
 
+        readonly property string stakeCaption: {
+            if (!root.controller || root.controller.stakeLepta.length === 0)
+                return ""
+            if (root.stakeNoteCount === 0)
+                return qsTr("Nothing has aged yet")
+            const parts = [qsTr("%n note(s)", "", root.stakeNoteCount)]
+            if (root.stakeAddresses.length > 1)
+                parts.push(qsTr("%n key(s)", "", root.stakeAddresses.length))
+            const share = PowDefaults.stakeSharePercent(root.controller.stakeLepta)
+            if (share.length > 0)
+                parts.push(qsTr("%1 % of the network").arg(share))
+            return parts.join(" · ")
+        }
+
+        function currentTargets() {
+            return root.claimTargets.map(function(target) {
+                return { public_key: target.address, threshold: target.thresholdLepta }
+            })
+        }
+        readonly property string payNowAddress: root.controller
+            ? (root.controller.payeeAddress.length > 0 ? root.controller.payeeAddress : root.controller.defaultPayeeAddress)
+            : ""
+
         readonly property bool miningIntoNothing:
             root.powStatusKnown && root.miningActive && !root.autoClaimArmed
             && root.claimableTickets > 0
@@ -184,7 +211,7 @@ ColumnLayout {
         spacing: Theme.spacing.medium
 
         LogosText {
-            text: qsTr("Tickets")
+            text: qsTr("Stats")
             font.pixelSize: Theme.typography.subtitleText
             font.weight: Theme.typography.weightMedium
         }
@@ -205,22 +232,52 @@ ColumnLayout {
     }
 
     // ---- Counters ----
-    RowLayout {
+    GridLayout {
+        id: statsGrid
         Layout.fillWidth: true
         Layout.topMargin: Theme.spacing.small
-        spacing: Theme.spacing.medium
+        columns: Math.max(1, Math.min(5, Math.floor((width + columnSpacing) / (200 + columnSpacing))))
+        columnSpacing: Theme.spacing.medium
+        rowSpacing: Theme.spacing.medium
+
+        LogosStatCard {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            objectName: "miningStateCard"
+            label: qsTr("Mining")
+            value: root.controller ? root.controller.cardValue : "—"
+            valueColor: root.controller && root.controller.miningActive ? Theme.palette.success : Theme.palette.text
+            caption: root.controller ? root.controller.cardCaption : ""
+        }
+
+        LogosStatCard {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            objectName: "miningStakeCard"
+            label: qsTr("Total stake (%1)").arg(Units.SYMBOL)
+            value: root.controller && root.controller.stakeLepta.length > 0
+                   ? Units.formatPlain(root.controller.stakeLepta) : qsTr("—")
+            valueFontSizeMode: Text.HorizontalFit
+            caption: d.stakeCaption
+            labelTrailing: [
+                LogosInfoButton {
+                    title: qsTr("Total stake")
+                    dialogContentItem: InfoSections { info: InfoContent.stake }
+                }
+            ]
+        }
 
         LogosStatCard {
             Layout.fillWidth: true
             Layout.preferredWidth: 1
             objectName: "claimableTicketsCard"
-            label: qsTr("Ready to claim")
+            label: qsTr("Tickets ready to claim")
             value: root.claimableLoaded ? String(root.claimableTickets) : "—"
             flashOnChange: root.visible
             caption: d.expiryCaption
             labelTrailing: [
                 LogosInfoButton {
-                    title: qsTr("Ready to claim")
+                    title: qsTr("Tickets ready to claim")
                     dialogContentItem: InfoSections { info: InfoContent.claimableTickets }
                 }
             ]
@@ -230,13 +287,13 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.preferredWidth: 1
             objectName: "awaitingPayoutCard"
-            label: qsTr("Awaiting payout")
+            label: qsTr("Tickets awaiting payout")
             value: String(root.submittedCount + root.pendingCount)
             caption: d.awaitingPayoutCaption
             flashOnChange: root.visible
             labelTrailing: [
                 LogosInfoButton {
-                    title: qsTr("Awaiting payout")
+                    title: qsTr("Tickets awaiting payout")
                     dialogContentItem: InfoSections { info: InfoContent.awaitingPayout }
                 }
             ]
@@ -269,20 +326,33 @@ ColumnLayout {
         message: root.claimableError
     }
 
-    // Mining with no claimer. The one state where the numbers above look healthy
-    // and are worthless: tickets climb, every one of them expires.
+    // Tickets ready and nothing paying them: every one of them expires.
     LogosNotice {
         Layout.fillWidth: true
-        objectName: "miningIntoNothingNotice"
-        shown: d.miningIntoNothing
+        objectName: "unpaidTicketsNotice"
+        shown: root.powStatusKnown && !root.autoClaimArmed && root.claimableTickets > 0
         severity: LogosNotice.Warning
-        title: qsTr("Nothing is claiming these tickets")
-        message: root.autoClaimSelfDisarmed
-                 ? qsTr("Auto-claim is off and every claim target has already reached the "
-                        + "balance it stops at. Tickets expire unclaimed until you switch "
-                        + "auto-claim on below and change the targets, or claim by hand.")
-                 : qsTr("Mining is on and auto-claim is off. Tickets expire unclaimed "
-                        + "until auto-claim is switched on below or you claim by hand.")
+        title: qsTr("%n ticket(s) not being paid", "", root.claimableTickets)
+        message: (d.expiryCaption.length > 0 ? d.expiryCaption + ". " : "")
+                 + qsTr("Unpaid tickets expire. Pay them now, or keep paying from the plan below.")
+        actions: [
+            LogosButton {
+                objectName: "payTicketsNow"
+                text: root.claimBusy ? qsTr("Paying…") : qsTr("Pay them now")
+                enabled: root.nodeRunning && !root.claimBusy && d.payNowAddress.length > 0
+                onClicked: root.claimRequested(d.payNowAddress)
+            }
+        ]
+    }
+
+    LogosSelectableText {
+        objectName: "payNowResultText"
+        Layout.fillWidth: true
+        wrapMode: TextEdit.Wrap
+        visible: root.claimMessage.length > 0
+        text: root.claimMessage
+        font.pixelSize: Theme.typography.secondaryText
+        color: root.claimSuccess ? Theme.palette.success : Theme.palette.error
     }
 
     LogosNotice {
@@ -295,63 +365,6 @@ ColumnLayout {
                       + "mining here produces nothing to claim.")
     }
 
-    // ---- Auto-claim ----
-    RowLayout {
-        Layout.fillWidth: true
-        Layout.topMargin: Theme.spacing.small
-        spacing: Theme.spacing.small
-
-        LogosText {
-            text: qsTr("Auto-claim")
-            font.pixelSize: Theme.typography.subtitleText
-            font.weight: Theme.typography.weightMedium
-        }
-
-        LogosInfoButton {
-            Layout.alignment: Qt.AlignVCenter
-            title: qsTr("Auto-claim")
-            dialogContentItem: InfoSections { info: InfoContent.autoClaim }
-        }
-
-        Item { Layout.fillWidth: true }
-
-        LogosText {
-            visible: root.autoClaimTick > 0
-            text: root.autoClaimTickUnit === "slots"
-                  ? qsTr("every %n slot(s)", "", root.autoClaimTick)
-                  : qsTr("every %n second(s)", "", root.autoClaimTick)
-            color: Theme.palette.textTertiary
-            font.pixelSize: Theme.typography.secondaryText
-        }
-
-        // Switched on with no target, or with every target already reached, it
-        // would do nothing or turn straight back off, so it asks for targets.
-        LogosSwitch {
-            id: autoClaimSwitch
-            objectName: "autoClaimSwitch"
-            checked: root.autoClaimArmed
-            enabled: root.nodeRunning && (root.chainOnline || root.powStatusKnown)
-            onToggled: {
-                if (checked && (root.noAutoClaimTargets || root.autoClaimSelfDisarmed)) {
-                    autoClaimSwitch.checked = Qt.binding(function() { return root.autoClaimArmed })
-                    needsTargetsDialog.ask(root.autoClaimSelfDisarmed)
-                    return
-                }
-                root.autoClaimToggled(checked)
-            }
-        }
-    }
-
-    LogosText {
-        Layout.fillWidth: true
-        objectName: "autoClaimHint"
-        visible: text.length > 0
-        wrapMode: Text.WordWrap
-        text: d.autoClaimHint
-        color: Theme.palette.textTertiary
-        font.pixelSize: Theme.typography.secondaryText
-    }
-
     LogosSelectableText {
         objectName: "autoClaimResultText"
         Layout.fillWidth: true
@@ -362,66 +375,23 @@ ColumnLayout {
         color: Theme.palette.error
     }
 
-    LogosDialog {
-        id: needsTargetsDialog
-        objectName: "autoClaimNeedsTargets"
-
-        property bool everyTargetReached: false
-        property var targets: []
-
-        function ask(everyTargetReached) {
-            needsTargetsDialog.everyTargetReached = everyTargetReached
-            needsTargetsDialog.targets = root.claimTargets.map(function(target) {
-                return { public_key: target.address, threshold: target.thresholdLepta }
-            })
-            needsTargetsDialog.open()
+    // ---- Plan ----
+    MiningPlanPanel {
+        id: miningPlan
+        objectName: "miningPlan"
+        Layout.fillWidth: true
+        controller: root.controller
+        nodeRunning: root.nodeRunning
+        accounts: root.accounts
+        accountBalances: root.accountBalances
+        // One account, no cap. Read when the node starts.
+        onPayeeSaveRequested: function(address) {
+            root.autoClaimTargetsSaveRequested([{ public_key: address, threshold: root.noCapThreshold }])
         }
-
-        readonly property Item hostOverlay: Overlay.overlay
-        parent: hostOverlay
-        anchors.centerIn: parent
-        modal: true
-        width: hostOverlay ? Math.min(480, hostOverlay.width - 2 * Theme.spacing.xxlarge) : 480
-
-        title: needsTargetsDialog.everyTargetReached ? qsTr("Change the targets first")
-                                           : qsTr("Set up auto-claim first")
-
-        contentItem: ColumnLayout {
-            LogosText {
-                Layout.fillWidth: true
-                text: needsTargetsDialog.everyTargetReached
-                      ? qsTr("Every account auto-claim pays already holds its threshold, so "
-                             + "it would turn straight back off. Raise a threshold or add an "
-                             + "account.")
-                      : qsTr("Auto-claim needs an account to pay. Choose one, and the node "
-                             + "restarts to pick it up.")
-                wrapMode: Text.WordWrap
-                color: Theme.palette.textSecondary
-                font.pixelSize: Theme.typography.secondaryText
-            }
-        }
-
-        leftActions: [
-            LogosButton {
-                objectName: "autoClaimNeedsTargetsCancel"
-                text: qsTr("Cancel")
-                onClicked: needsTargetsDialog.close()
-            }
-        ]
-        rightActions: [
-            LogosButton {
-                objectName: "autoClaimNeedsTargetsGo"
-                variant: LogosButton.Variant.Primary
-                text: needsTargetsDialog.everyTargetReached ? qsTr("Change targets") : qsTr("Set up")
-                onClicked: {
-                    needsTargetsDialog.close()
-                    if (needsTargetsDialog.everyTargetReached)
-                        autoClaimSetupDialog.begin(needsTargetsDialog.targets)
-                    else
-                        autoClaimSetupDialog.begin()
-                }
-            }
-        ]
+        // Same accounts, every cap lifted.
+        onKeepPayingRequested: root.autoClaimTargetsSaveRequested(root.claimTargets.map(function(target) {
+            return { public_key: target.address, threshold: root.noCapThreshold }
+        }))
     }
 
     AutoClaimSetupDialog {
@@ -433,130 +403,6 @@ ColumnLayout {
             autoClaimSetupDialog.busy = true
             autoClaimSetupDialog.errorMessage = ""
             root.autoClaimTargetsSaveRequested(targets)
-        }
-    }
-
-    Repeater {
-        model: root.claimTargets
-
-        delegate: RowLayout {
-            id: targetRow
-
-            required property var modelData
-
-            readonly property string accountName: d.accountName(targetRow.modelData.address)
-
-            Layout.fillWidth: true
-            spacing: Theme.spacing.small
-
-            LogosText {
-                objectName: "claimTargetAccount"
-                visible: targetRow.accountName.length > 0
-                text: targetRow.accountName
-                font.pixelSize: Theme.typography.secondaryText
-                color: Theme.palette.textSecondary
-            }
-
-            LogosText {
-                objectName: "claimTargetAddress"
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                text: targetRow.modelData.address
-                elide: Text.ElideMiddle
-                font.family: Theme.typography.mono
-                font.pixelSize: Theme.typography.secondaryText
-                color: Theme.palette.textSecondary
-            }
-
-            LogosBadge {
-                objectName: "claimTargetReachedBadge"
-                visible: targetRow.modelData.reached === true
-                text: qsTr("Threshold reached")
-                color: Theme.palette.textTertiary
-            }
-
-            LogosText {
-                objectName: "claimTargetBalance"
-                text: {
-                    const balance = targetRow.modelData.balanceKnown
-                                    ? Units.compact(targetRow.modelData.balanceLepta)
-                                    : qsTr("—")
-                    return targetRow.modelData.noCap
-                           ? qsTr("%1 · no cap").arg(balance)
-                           : qsTr("%1 / %2").arg(balance)
-                                            .arg(Units.compact(targetRow.modelData.thresholdLepta))
-                }
-                font.pixelSize: Theme.typography.secondaryText
-                color: Theme.palette.text
-            }
-        }
-    }
-
-    // ---- Manual claim ----
-    // Hidden while auto-claim is on: it takes every ready ticket on each tick,
-    // so a manual claim would almost always find none left.
-    ColumnLayout {
-        objectName: "manualClaimSection"
-        Layout.fillWidth: true
-        visible: !root.autoClaimArmed
-        spacing: root.spacing
-
-        LogosText {
-            Layout.topMargin: Theme.spacing.small
-            text: qsTr("Manual claim")
-            font.pixelSize: Theme.typography.subtitleText
-            font.weight: Theme.typography.weightMedium
-        }
-
-        LogosText {
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            text: qsTr("Pays the tickets mined so far into the account you pick.")
-            font.pixelSize: Theme.typography.secondaryText
-            color: Theme.palette.textSecondary
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Theme.spacing.small
-
-            AccountComboBox {
-                id: accountCombo
-                objectName: "claimAccountCombo"
-                Layout.fillWidth: true
-                enabled: root.nodeRunning && !root.claimBusy
-                model: root.accounts
-                address: root.claimAccount
-                onPicked: function(address) { root.claimAccount = address }
-                displayText: currentIndex >= 0 ? currentText : qsTr("Pick the account to pay")
-            }
-
-            LogosButton {
-                objectName: "clearClaimAccountButton"
-                text: qsTr("Clear")
-                visible: accountCombo.currentIndex >= 0
-                enabled: !root.claimBusy
-                onClicked: root.claimAccount = ""
-            }
-
-            LogosButton {
-                objectName: "claimNowButton"
-                variant: LogosButton.Variant.Primary
-                text: root.claimBusy ? qsTr("Claiming…") : qsTr("Claim")
-                enabled: root.nodeRunning && !root.claimBusy && root.claimableTickets > 0
-                         && root.claimAddress.length > 0
-                onClicked: root.claimRequested(root.claimAddress)
-            }
-        }
-
-        LogosSelectableText {
-            Layout.fillWidth: true
-            objectName: "claimResultText"
-            wrapMode: TextEdit.Wrap
-            visible: root.claimMessage.length > 0
-            text: root.claimMessage
-            font.pixelSize: Theme.typography.secondaryText
-            color: root.claimSuccess ? Theme.palette.success : Theme.palette.error
         }
     }
 
