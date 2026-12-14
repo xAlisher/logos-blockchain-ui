@@ -3,8 +3,8 @@ import QtQuick.Layouts
 
 import Logos.Theme
 import Logos.Controls
-import Logos.Layouts
 
+import "../controls"
 import "powDefaults.js" as PowDefaults
 
 // Step 4: mining, which on this chain is how a fresh node funds itself. The
@@ -27,27 +27,36 @@ ColumnLayout {
     property bool busy: false
     property string errorMessage: ""
     readonly property bool configureMining: true
-    readonly property bool autoClaimOn: autoClaimSwitch.checked
-    readonly property bool needsTarget: autoClaimSwitch.checked && targetsView.targetCount === 0
+    readonly property bool autoClaimOn: true
+    // One account, no cap: every ticket mining finds is paid into it (#116).
+    // Moving funds to other keys is a transfer.
+    property string payee: ""
+    readonly property string defaultPayee: {
+        const targets = root.fileTargets.length > 0 ? root.fileTargets : root.nodeDefaultTargets
+        if (targets.length > 0) return String(targets[0].public_key || "")
+        return root.accounts && root.accounts.length > 0 ? root.accounts[0].address : ""
+    }
+    readonly property string chosenPayee: root.payee.length > 0 ? root.payee : root.defaultPayee
+    readonly property bool needsTarget: root.chosenPayee.length === 0
     readonly property bool valid: powForm.valid && !root.needsTarget
 
     signal submitted(string configJson)
 
     function submit() {
         var cfg = JSON.parse(powForm.configJson())
-        cfg.auto_claim_targets = autoClaimSwitch.checked ? targetsView.targets() : []
+        cfg.auto_claim_targets = root.chosenPayee.length > 0
+            ? [{ public_key: root.chosenPayee, threshold: "18446744073709551615" }] : []
         root.submitted(JSON.stringify(cfg))
     }
 
     function reset() {
-        autoClaimSwitch.checked = true
-        targetsView.reset()
+        root.payee = ""
     }
 
     spacing: Theme.spacing.medium
 
     LogosText {
-        text: qsTr("Fund your node")
+        text: qsTr("Mine for stake")
         color: Theme.palette.text
         font.pixelSize: OnboardingText.stepHeading
         font.weight: Theme.typography.weightBold
@@ -74,75 +83,32 @@ ColumnLayout {
         contentItem: ColumnLayout {
             spacing: Theme.spacing.small
 
-            // The badge goes under the title when there is no room; the
-            // switch stays on the first line.
-            LogosItemLayout {
+            LogosText {
+                text: qsTr("Pays into")
+                color: Theme.palette.text
+                font.pixelSize: Theme.typography.primaryText
+                font.weight: Theme.typography.weightMedium
+            }
+
+            AccountComboBox {
+                objectName: "onboardingPayee"
                 Layout.fillWidth: true
-                spacing: Theme.spacing.small
-
-                Flow {
-                    id: autoClaimTitleFlow
-                    spacing: Theme.spacing.small
-
-                    LogosText {
-                        width: Math.min(implicitWidth, autoClaimTitleFlow.width)
-                        height: Math.max(implicitHeight, recommendedBadge.height)
-                        verticalAlignment: Text.AlignVCenter
-                        text: qsTr("Claim mined rewards automatically")
-                        color: Theme.palette.text
-                        font.pixelSize: Theme.typography.primaryText
-                        font.weight: Theme.typography.weightMedium
-                        wrapMode: Text.Wrap
-                    }
-
-                    LogosBadge {
-                        id: recommendedBadge
-                        objectName: "miningRecommendedBadge"
-                        text: qsTr("Recommended")
-                        color: Theme.palette.success
-                    }
-                }
-
-                trailing: LogosSwitch {
-                    id: autoClaimSwitch
-                    objectName: "onboardingAutoClaimSwitch"
-                    checked: true
-                }
+                enabled: !root.busy
+                model: root.accounts
+                address: root.chosenPayee
+                onPicked: function(address) { root.payee = address }
+                displayText: currentIndex >= 0 ? currentText : qsTr("Pick an account")
             }
 
             LogosText {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                text: qsTr("Mined tickets have to be claimed before they expire. Leave this "
-                           + "on and the node claims them for you, into an account you "
-                           + "name below.")
+                text: qsTr("Every ticket mining finds is paid into this account automatically. "
+                           + "On the node's Mining tab you start mining and choose when it runs "
+                           + "and when it stops. To fund other keys, transfer from this account.")
                 color: Theme.palette.textSecondary
                 font.pixelSize: Theme.typography.secondaryText
                 wrapMode: Text.WordWrap
-            }
-
-            LogosText {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                visible: !autoClaimSwitch.checked
-                text: qsTr("Off. Mining still works — press Fund on the node screen — and "
-                           + "your mining settings below are still written. You claim the "
-                           + "rewards yourself from the Rewards tab.")
-                color: Theme.palette.textTertiary
-                font.pixelSize: Theme.typography.secondaryText
-                wrapMode: Text.WordWrap
-            }
-
-            PowAutoClaimTargets {
-                id: targetsView
-                initialTargets: root.fileTargets.length > 0 ? root.fileTargets
-                                                            : root.nodeDefaultTargets
-                objectName: "autoClaimTargets"
-                Layout.fillWidth: true
-                Layout.topMargin: Theme.spacing.small
-                visible: autoClaimSwitch.checked
-                accounts: root.accounts
-                busy: root.busy
             }
         }
     }
@@ -165,9 +131,8 @@ ColumnLayout {
     LogosText {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        text: qsTr("These are defaults — you can change them any time in the node's config "
-                   + "file. Leaving auto-claim targets empty is a valid choice: it simply "
-                   + "leaves auto-claim off.")
+        text: qsTr("These are defaults. You can change where earnings go later on the "
+                   + "Mining tab.")
         color: Theme.palette.textTertiary
         font.pixelSize: Theme.typography.secondaryText
         wrapMode: Text.WordWrap
