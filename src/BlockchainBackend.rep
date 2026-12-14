@@ -285,6 +285,20 @@ class BlockchainBackend
     // are undone by a node restart rather than by writing the config back.
     SLOT(QVariantMap powStartAutoClaim())
     SLOT(QVariantMap powStopAutoClaim())
+    // The mining plan (#116): whether the user wants to mine, a goal to stop at
+    // (none, a share of the network's stake, or a balance) and the hours mining may
+    // run in. Kept by this app, which starts and stops mining at runtime to follow
+    // it while the node runs. miningPlan reads:
+    //   { wanted, goalMode: 0 none|1 share|2 balance, sharePercent, goalBalanceLepta,
+    //     scheduleMode: 0 any time|1 between the hours, fromHour, toHour,
+    //     networkStakeLepta, goalLepta ("" without a goal), phase }
+    // phase is what the plan decides now: off, nodeOff, unknown, noPayee,
+    // capReached, goalUnknown, goalReached, outsideHours, catchingUp or mining. It
+    // acts only on a verdict: unknown, goalUnknown and nodeOff change nothing.
+    PROP(QVariantMap miningPlan READONLY)
+    // Changes the keys given, all or none: an unknown key or a value out of range
+    // refuses the whole call.
+    SLOT(QVariantMap changeMiningPlan(QVariantMap changes))
     // PoW config, edited into an already-generated user_config.yaml. The node
     // reads it once when its PoW service starts, so the wizard offers it while
     // the config is being written and before the node has ever run.

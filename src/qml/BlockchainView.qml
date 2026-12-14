@@ -425,11 +425,8 @@ Rectangle {
             if (root.backend.status === BlockchainBackend.Stopped
                     || root.backend.status === BlockchainBackend.Error)
                 configUpgradeDialog.rearm()
-            if (root.backend.status === BlockchainBackend.Running) {
+            if (root.backend.status === BlockchainBackend.Running)
                 _d.captureConfigBaseline()
-                // A switch failure belongs to the run it happened in.
-                _d.autoClaimMessage = ""
-            }
         }
     }
 
@@ -574,24 +571,21 @@ Rectangle {
     // Whether the node should be mining, from the user's wish and the plan (#116).
     MiningController {
         id: miningController
-        nodeRunning: opPage.nodeRunning
-        synced: monitor.synced
+        plan: root.backend ? root.backend.miningPlan : ({})
         miningActive: opPage.miningActive
         powStatusKnown: root.backend ? root.backend.powStatusKnown : false
-        autoClaimArmed: root.backend ? root.backend.autoClaimArmed : false
-        autoClaimSelfDisarmed: root.backend ? root.backend.autoClaimSelfDisarmed : false
         claimTargets: root.backend ? root.backend.powClaimTargets : []
         accounts: root.backend ? root.backend.accountRows : []
         stakeLepta: root.backend ? root.backend.stakeTotal : ""
         claimsModel: root.miningClaimsModel
         timeInfoJson: monitor.timeInfoJson
-        onStartMiningRequested: if (root.backend) logos.watch(root.backend.powStartMining(),
-            function (r) { if (!r.success) _d.miningError = _d.errorText(r.error) },
-            function (e) { _d.miningError = _d.errorText(e) })
-        onStopMiningRequested: if (root.backend) logos.watch(root.backend.powStopMining(),
-            function (r) { if (!r.success) _d.miningError = _d.errorText(r.error) },
-            function (e) { _d.miningError = _d.errorText(e) })
-        onArmAutoClaimRequested: _d.setAutoClaim(true)
+        onPlanChangeRequested: function(changes) {
+            if (!root.backend)
+                return
+            logos.watch(root.backend.changeMiningPlan(changes),
+                function (r) { if (!r.success) _d.miningError = _d.errorText(r.error) },
+                function (e) { _d.miningError = _d.errorText(e) })
+        }
     }
 
     QtObject {
@@ -604,8 +598,6 @@ Rectangle {
         property bool claimBusy: false
         property bool claimSuccess: false
         property string claimMessage: ""
-        // The auto-claim switch's own failures; manual claim keeps claimMessage.
-        property string autoClaimMessage: ""
 
         // Whether the open wizard run is creating a second node rather than
         // configuring the current one.
@@ -640,26 +632,6 @@ Rectangle {
         // Page 0 is setup, page 1 is the node. Derived, never assigned — see
         // root.setupOpen for the two events that move it.
         readonly property int currentPage: root.setupOpen ? 0 : 1
-
-        // Runtime override on the node's own default — nothing is written to the
-        // config, so this is undone by a node restart rather than by editing the
-        // targets back in.
-        function setAutoClaim(enabled) {
-            if (!root.backend)
-                return
-            _d.autoClaimMessage = ""
-            logos.watch(
-                enabled ? root.backend.powStartAutoClaim() : root.backend.powStopAutoClaim(),
-                function(result) {
-                    if (!result.success) {
-                        _d.autoClaimMessage = enabled
-                            ? qsTr("Could not turn auto-claim on: %1").arg(_d.errorText(result.error))
-                            : qsTr("Could not turn auto-claim off: %1").arg(_d.errorText(result.error))
-                    }
-                },
-                function(error) { _d.autoClaimMessage = _d.errorText(error) }
-            )
-        }
 
         function saveAutoClaimTargets(targets) {
             if (!root.backend)
@@ -1257,21 +1229,17 @@ Rectangle {
                         powRewardsEnabled: root.backend ? root.backend.powRewardsEnabled : false
                         autoClaimArmed: root.backend ? root.backend.autoClaimArmed : false
                         autoClaimSelfDisarmed: root.backend ? root.backend.autoClaimSelfDisarmed : false
-                        autoClaimTick: root.backend ? root.backend.autoClaimTick : 0
-                        autoClaimTickUnit: root.backend ? root.backend.autoClaimTickUnit : ""
                         claimTargets: root.backend ? root.backend.powClaimTargets : []
                         accountBalances: root.backend ? root.backend.accountBalances : ({})
 
                         claimBusy: _d.claimBusy
                         claimSuccess: _d.claimSuccess
                         claimMessage: _d.claimMessage
-                        autoClaimMessage: _d.autoClaimMessage
 
                         onClaimRequested: function(addressHex) { _d.claimPowRewards(addressHex) }
                         onAutoClaimTargetsSaveRequested: function(targets) {
                             _d.saveAutoClaimTargets(targets)
                         }
-                        onAutoClaimToggled: function(enabled) { _d.setAutoClaim(enabled) }
                         onHistoryPendingOnlyChanged: function(pendingOnly) {
                             if (root.backend)
                                 root.backend.setMiningHistoryFilter(pendingOnly ? 1 : 0)

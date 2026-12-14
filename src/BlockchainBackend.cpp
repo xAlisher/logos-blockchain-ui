@@ -32,6 +32,7 @@
 #include <QSignalBlocker>
 #include <QStorageInfo>
 #include <QThread>
+#include <QTime>
 #include <QTimer>
 #include "CombinePlan.h"
 #include "LezTarget.h"
@@ -39,6 +40,7 @@
 #include <QVariant>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include <functional>
 #include <limits>
@@ -152,6 +154,48 @@ static std::unique_ptr<QSettings> appSettings()
     return std::make_unique<QSettings>(QDir(dir).filePath(QStringLiteral("settings.ini")),
                                        QSettings::IniFormat);
 }
+
+// Mining plan (#116).
+namespace {
+
+// The network's total stake, until the node reports the live figure
+// (logos-blockchain#4328): testnet's genesis stake, about 25,200 tokens. Kept in
+// step with networkStakeLepta in qml/views/powDefaults.js.
+constexpr quint64 kNetworkStakeLepta = 25200ULL * 1000000000ULL;
+// Spacing between the plan's own requests: the node's status lags them.
+constexpr qint64 kPlanRequestGapMs = 20000;
+constexpr qint64 kPlanArmGapMs = 30000;
+constexpr int kPlanTickMs = 30000;
+
+QString planKey(const char* name)
+{
+    return QStringLiteral("miningPlan/") + QLatin1String(name);
+}
+
+// A whole number held by a QVariant, whatever numeric type it crossed the
+// boundary as (QML numbers arrive as double).
+bool wholeNumber(const QVariant& v, int* out)
+{
+    bool ok = false;
+    const double d = v.toDouble(&ok);
+    if (!ok || !v.canConvert<double>() || v.typeId() == QMetaType::QString
+        || v.typeId() == QMetaType::Bool || d != static_cast<double>(static_cast<int>(d)))
+        return false;
+    *out = static_cast<int>(d);
+    return true;
+}
+
+bool inHours(int fromHour, int toHour, const QTime& now)
+{
+    if (fromHour == toHour)
+        return true;
+    const int minutes = now.hour() * 60 + now.minute();
+    const int from = fromHour * 60;
+    const int to = toHour * 60;
+    return from < to ? (minutes >= from && minutes < to) : (minutes >= from || minutes < to);
+}
+
+} // namespace
 
 namespace {
 
@@ -1288,6 +1332,22 @@ void BlockchainBackend::onContextReady()
     connect(this, &BlockchainBackendSimpleSource::claimablePollActiveChanged, this,
             syncClaimablePolling);
     connect(this, &BlockchainBackendSimpleSource::miningActiveChanged, this, syncClaimablePolling);
+    // The mining plan follows the node while this backend runs, whether or not
+    // anyone has the app open. The tick catches the hours turning over.
+    loadMiningPlan();
+    m_planTimer = new QTimer(this);
+    m_planTimer->setInterval(kPlanTickMs);
+    connect(m_planTimer, &QTimer::timeout, this, &BlockchainBackend::evaluateMiningPlan);
+    m_planTimer->start();
+    connect(this, &BlockchainBackendSimpleSource::statusChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    connect(this, &BlockchainBackendSimpleSource::powStatusKnownChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    connect(this, &BlockchainBackendSimpleSource::miningActiveChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    connect(this, &BlockchainBackendSimpleSource::autoClaimArmedChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    connect(this, &BlockchainBackendSimpleSource::autoClaimSelfDisarmedChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    connect(this, &BlockchainBackendSimpleSource::powClaimTargetsChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    connect(this, &BlockchainBackendSimpleSource::stakeTotalChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    evaluateMiningPlan();
+
     connect(this, &BlockchainBackendSimpleSource::miningRequestedChanged, this,
             &BlockchainBackend::publishPowState);
     connect(this, &BlockchainBackendSimpleSource::autoClaimRunningChanged, this,
@@ -2789,11 +2849,14 @@ QVariantMap BlockchainBackend::getCryptarchiaInfo()
             // the poll is its own — but the clock has no reason to make a round trip
             // for a verdict already in hand here.
             applyOnlineReading(modeOnline);
+            const bool onlineMoved = m_chainOnline != modeOnline;
             m_chainOnline = modeOnline;
             m_powServiceUp = m_powServiceUp || modeOnline;
             // Before the seed, which is the guess this answer replaces.
             pollPowStatus();
             applyAutoClaimSeed(modeOnline);
+            if (onlineMoved)
+                evaluateMiningPlan();
             refreshNetwork();
             refreshChainId();
             // TODO(logos-co/logos-liblogos#219). Rides the status poll rather
@@ -2972,6 +3035,200 @@ QVariantMap BlockchainBackend::powStopAutoClaim()
         publishPowState();
     }
     return result::toVariantMap(r);
+}
+
+// ---- Mining plan (#116) ----
+
+void BlockchainBackend::loadMiningPlan()
+{
+    const auto s = appSettings();
+    MiningPlan p;
+    p.wanted = s->value(planKey("wanted"), p.wanted).toBool();
+    p.wantedKnown = s->value(planKey("wantedKnown"), p.wantedKnown).toBool();
+    p.goalMode = s->value(planKey("goalMode"), p.goalMode).toInt();
+    p.sharePercent = s->value(planKey("sharePercent"), p.sharePercent).toDouble();
+    p.goalBalanceLepta = s->value(planKey("goalBalanceLepta"), p.goalBalanceLepta).toString();
+    p.scheduleMode = s->value(planKey("scheduleMode"), p.scheduleMode).toInt();
+    p.fromHour = s->value(planKey("fromHour"), p.fromHour).toInt();
+    p.toHour = s->value(planKey("toHour"), p.toHour).toInt();
+    // A file edited by hand or by an older build falls back field by field.
+    const MiningPlan d;
+    if (p.goalMode < 0 || p.goalMode > 2) p.goalMode = d.goalMode;
+    if (!(p.sharePercent > 0.0 && p.sharePercent <= 100.0)) p.sharePercent = d.sharePercent;
+    bool ok = false;
+    p.goalBalanceLepta.toULongLong(&ok);
+    if (!ok) p.goalBalanceLepta = d.goalBalanceLepta;
+    if (p.scheduleMode < 0 || p.scheduleMode > 1) p.scheduleMode = d.scheduleMode;
+    if (p.fromHour < 0 || p.fromHour > 23) p.fromHour = d.fromHour;
+    if (p.toHour < 0 || p.toHour > 23) p.toHour = d.toHour;
+    m_plan = p;
+}
+
+void BlockchainBackend::saveMiningPlan() const
+{
+    const auto s = appSettings();
+    s->setValue(planKey("wanted"), m_plan.wanted);
+    s->setValue(planKey("wantedKnown"), m_plan.wantedKnown);
+    s->setValue(planKey("goalMode"), m_plan.goalMode);
+    s->setValue(planKey("sharePercent"), m_plan.sharePercent);
+    s->setValue(planKey("goalBalanceLepta"), m_plan.goalBalanceLepta);
+    s->setValue(planKey("scheduleMode"), m_plan.scheduleMode);
+    s->setValue(planKey("fromHour"), m_plan.fromHour);
+    s->setValue(planKey("toHour"), m_plan.toHour);
+}
+
+QVariantMap BlockchainBackend::changeMiningPlan(QVariantMap changes)
+{
+    // Checked on a copy, so a refused call changes nothing.
+    MiningPlan next = m_plan;
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+        const QString& key = it.key();
+        const QVariant& v = it.value();
+        int n = 0;
+        if (key == QLatin1String("wanted")) {
+            if (v.typeId() != QMetaType::Bool)
+                return result::toVariantMap(result::err(QStringLiteral("wanted must be true or false.")));
+            next.wanted = v.toBool();
+            next.wantedKnown = true;
+        } else if (key == QLatin1String("goalMode")) {
+            if (!wholeNumber(v, &n) || n < 0 || n > 2)
+                return result::toVariantMap(result::err(QStringLiteral("goalMode must be 0, 1 or 2.")));
+            next.goalMode = n;
+        } else if (key == QLatin1String("sharePercent")) {
+            bool ok = false;
+            const double share = v.toDouble(&ok);
+            if (v.typeId() == QMetaType::QString || v.typeId() == QMetaType::Bool || !ok
+                || !(share > 0.0 && share <= 100.0))
+                return result::toVariantMap(result::err(QStringLiteral("sharePercent must be above 0 and at most 100.")));
+            next.sharePercent = share;
+        } else if (key == QLatin1String("goalBalanceLepta")) {
+            const QString lepta = v.typeId() == QMetaType::QString ? v.toString() : QString();
+            static const QRegularExpression digits(QStringLiteral("^[0-9]{1,20}$"));
+            bool ok = false;
+            const quint64 value = lepta.toULongLong(&ok);
+            if (!digits.match(lepta).hasMatch() || !ok || value == 0)
+                return result::toVariantMap(result::err(QStringLiteral("goalBalanceLepta must be a positive whole number of lepta.")));
+            next.goalBalanceLepta = QString::number(value);
+        } else if (key == QLatin1String("scheduleMode")) {
+            if (!wholeNumber(v, &n) || n < 0 || n > 1)
+                return result::toVariantMap(result::err(QStringLiteral("scheduleMode must be 0 or 1.")));
+            next.scheduleMode = n;
+        } else if (key == QLatin1String("fromHour") || key == QLatin1String("toHour")) {
+            if (!wholeNumber(v, &n) || n < 0 || n > 23)
+                return result::toVariantMap(result::err(QStringLiteral("%1 must be an hour from 0 to 23.").arg(key)));
+            (key == QLatin1String("fromHour") ? next.fromHour : next.toHour) = n;
+        } else {
+            return result::toVariantMap(result::err(QStringLiteral("Unknown mining plan setting: %1.").arg(key)));
+        }
+    }
+    m_plan = next;
+    saveMiningPlan();
+    // A choice the user just made applies now.
+    m_planSinceRequest.invalidate();
+    m_planSinceArm.invalidate();
+    evaluateMiningPlan();
+    return result::toVariantMap(LogosResult{true, QVariant(true), QVariant()});
+}
+
+// What the plan decides right now. Only "mining" and the stopping phases are
+// verdicts; unknown, goalUnknown and nodeOff are not, and change nothing.
+QString BlockchainBackend::miningPlanPhase(QString* goalLepta) const
+{
+    quint64 goal = 0;
+    bool hasGoal = false;
+    if (m_plan.goalMode == 1) {
+        goal = static_cast<quint64>(
+            std::llround(static_cast<double>(kNetworkStakeLepta) * m_plan.sharePercent / 100.0));
+        hasGoal = true;
+    } else if (m_plan.goalMode == 2) {
+        bool ok = false;
+        goal = m_plan.goalBalanceLepta.toULongLong(&ok);
+        hasGoal = ok;
+    }
+    if (goalLepta)
+        *goalLepta = hasGoal ? QString::number(goal) : QString();
+
+    if (!m_plan.wanted)
+        return QStringLiteral("off");
+    if (status() != Running)
+        return QStringLiteral("nodeOff");
+    if (!powStatusKnown())
+        return QStringLiteral("unknown");
+    const QVariantList targets = powClaimTargets();
+    if (targets.isEmpty())
+        return QStringLiteral("noPayee");
+    bool keepsPaying = false;
+    for (const QVariant& t : targets)
+        keepsPaying = keepsPaying || t.toMap().value(QStringLiteral("noCap")).toBool();
+    if (!keepsPaying && (m_powEveryTargetReached || autoClaimSelfDisarmed()))
+        return QStringLiteral("capReached");
+    if (m_plan.goalMode == 2 && !hasGoal)
+        return QStringLiteral("goalUnknown");
+    if (hasGoal) {
+        bool ok = false;
+        const quint64 stake = stakeTotal().toULongLong(&ok);
+        if (!ok)
+            return QStringLiteral("goalUnknown");
+        if (stake >= goal)
+            return QStringLiteral("goalReached");
+    }
+    if (m_plan.scheduleMode == 1 && !inHours(m_plan.fromHour, m_plan.toHour, QTime::currentTime()))
+        return QStringLiteral("outsideHours");
+    if (!m_chainOnline)
+        return QStringLiteral("catchingUp");
+    return QStringLiteral("mining");
+}
+
+void BlockchainBackend::evaluateMiningPlan()
+{
+    if (m_planHalted)
+        return;
+    if (!m_plan.wantedKnown && status() == Running && powStatusKnown()) {
+        m_plan.wanted = miningActive();
+        m_plan.wantedKnown = true;
+        saveMiningPlan();
+    }
+
+    QString goalLepta;
+    const QString phase = miningPlanPhase(&goalLepta);
+    QVariantMap plan;
+    plan[QStringLiteral("wanted")] = m_plan.wanted;
+    plan[QStringLiteral("goalMode")] = m_plan.goalMode;
+    plan[QStringLiteral("sharePercent")] = m_plan.sharePercent;
+    plan[QStringLiteral("goalBalanceLepta")] = m_plan.goalBalanceLepta;
+    plan[QStringLiteral("scheduleMode")] = m_plan.scheduleMode;
+    plan[QStringLiteral("fromHour")] = m_plan.fromHour;
+    plan[QStringLiteral("toHour")] = m_plan.toHour;
+    plan[QStringLiteral("networkStakeLepta")] = QString::number(kNetworkStakeLepta);
+    plan[QStringLiteral("goalLepta")] = goalLepta;
+    plan[QStringLiteral("phase")] = phase;
+    if (plan != miningPlan())
+        setMiningPlan(plan);
+
+    // Fail closed: no verdict, no request. The plan never acts before the
+    // wanted-state is known either, or it would undo mining the user started.
+    if (!m_plan.wantedKnown || status() != Running || !powStatusKnown())
+        return;
+    if (phase == QLatin1String("unknown") || phase == QLatin1String("goalUnknown")
+        || phase == QLatin1String("nodeOff"))
+        return;
+
+    const bool shouldMine = phase == QLatin1String("mining");
+    // Claiming follows mining: tickets are only worth something once claimed.
+    if (shouldMine && !autoClaimArmed()
+        && (!m_planSinceArm.isValid() || m_planSinceArm.elapsed() > kPlanArmGapMs)) {
+        m_planSinceArm.start();
+        powStartAutoClaim();
+    }
+    if (shouldMine == miningActive())
+        return;
+    if (m_planSinceRequest.isValid() && m_planSinceRequest.elapsed() < kPlanRequestGapMs)
+        return;
+    m_planSinceRequest.start();
+    if (shouldMine)
+        powStartMining();
+    else
+        powStopMining();
 }
 
 // Claims are counted from blocks, because a claim transaction is the only place
@@ -4529,6 +4786,11 @@ void BlockchainBackend::askLezDepositAccount()
 
 LogosShutdown BlockchainBackend::aboutToUnload()
 {
+    // The plan stops acting: a tick or a status change during the close must not
+    // start or stop mining on a node that outlives this backend.
+    m_planHalted = true;
+    if (m_planTimer)
+        m_planTimer->stop();
     m_unloadReturning = true;
     const bool wait = m_intents->beginUnload();
     m_unloadReturning = false;

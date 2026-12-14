@@ -43,7 +43,6 @@ ColumnLayout {
     property bool claimBusy: false
     property bool claimSuccess: false
     property string claimMessage: ""
-    property string autoClaimMessage: ""
 
     // ---- PoW runtime state ----
     property bool miningActive: false
@@ -55,8 +54,6 @@ ColumnLayout {
     property bool autoClaimArmed: false
     // Off because every target is done, rather than off because someone said so.
     property bool autoClaimSelfDisarmed: false
-    property int autoClaimTick: 0
-    property string autoClaimTickUnit: ""
     // Rows of { address, thresholdLepta, balanceLepta, balanceKnown, reached,
     // noCap }.
     property var claimTargets: []
@@ -88,10 +85,6 @@ ColumnLayout {
         autoClaimSetupDialog.close()
         miningPlan.payeeSaved()
     }
-    signal autoClaimToggled(bool enabled)
-    // Set only when the node refused a toggle, whose switch would otherwise stay
-    // where it was put.
-
     // ---- Claim history ----
     // Remoted ClaimsModel scoped to mining. Null until the replica resolves.
     property var claimsModel: null
@@ -349,16 +342,6 @@ ColumnLayout {
         title: qsTr("This chain pays no mining rewards")
         message: qsTr("The node reports PoW rewards as disabled for this deployment, so "
                       + "mining here produces nothing to claim.")
-    }
-
-    LogosSelectableText {
-        objectName: "autoClaimResultText"
-        Layout.fillWidth: true
-        wrapMode: TextEdit.Wrap
-        visible: root.autoClaimMessage.length > 0
-        text: root.autoClaimMessage
-        font.pixelSize: Theme.typography.secondaryText
-        color: Theme.palette.error
     }
 
     // ---- Plan ----
