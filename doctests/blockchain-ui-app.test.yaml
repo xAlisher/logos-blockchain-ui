@@ -228,9 +228,9 @@ sections:
               find_by: "objectName"
               find_value: "onboardingAdvanceButton"
 
-            - name: "Step 4 is one toggle"
+            - name: "Step 4 is one account"
               action: wait_for
-              texts: ["Fund your node", "4. Fund", "Claim mined rewards automatically"]
+              texts: ["Mine for stake", "4. Fund", "Pays into"]
               timeout: 8000
               screenshot: "blockchain-ui-setup-mining.png"
               text: |
@@ -239,10 +239,11 @@ sections:
                 start when any of it can be set without a restart — which is the
                 only reason it is in the wizard at all.
 
-                One toggle carries the step. The full form — threads, tickets
-                per block, claim period, auto-claim targets — is behind
+                One choice carries the step: the account mining pays into. The
+                full form — threads, tickets per block, claim period — is behind
                 **Mining settings**, because its defaults are what a desktop
-                node wants.
+                node wants. When and how much to mine is set later, as the plan
+                on the Mining tab.
 
             - name: "Save the mining settings"
               action: click_object
@@ -339,9 +340,9 @@ sections:
               find_by: "objectName"
               find_value: "tabMining"
 
-            - name: "Mining shows tickets and its own history"
+            - name: "Mining shows its stats, its plan and its own history"
               action: wait_for
-              texts: ["Tickets", "Ready to claim", "Awaiting payout", "History"]
+              texts: ["Stats", "Tickets ready to claim", "Tickets awaiting payout", "Plan", "Pays into", "Stop at", "History"]
               timeout: 6000
               screenshot: "blockchain-ui-mining-empty.png"
               text: |
@@ -349,6 +350,11 @@ sections:
                 flight, and what mining has actually paid. The two tabs share
                 one claim ledger and one delegate — the difference is only which
                 kind of claim each is scoped to.
+
+                Under the stats sits the plan: the account mining pays into,
+                the share of the total stake to stop at, and when to mine. The
+                header button starts and stops mining; the plan decides when it
+                actually runs.
 
             - name: "Wallet opens"
               action: click_object
