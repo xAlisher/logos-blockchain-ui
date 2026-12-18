@@ -190,14 +190,22 @@ private slots:
         QVERIFY(in->voucherAccessRequest().isEmpty());
     }
 
-    // While the node isn't running, nobody is asked and nothing is granted: node_not_running.
-    void aVoucherAccessWhileTheNodeIsDownIsAnsweredNodeNotRunning() {
+    // While the node isn't running, nobody is asked and nothing is granted. Answered ok with
+    // { allowed: false, reason: "node_not_running" }, not as an error: intents_module turns any
+    // provider error but cancelled, timeout, failed and bad_request into failed, so the asker
+    // could never tell "start your node" from a grant that failed.
+    void aVoucherAccessWhileTheNodeIsDownIsAnsweredNotAllowedNodeNotRunning() {
         bool granted = false;
         in->setGrant([&granted](const QString &) { granted = true; return QString(); });
         in->setAccessGate([] { return QStringLiteral("node_not_running"); });
         QCOMPARE(in->deliver("v6", "blockchain.node_access", "{}", "participation_ui_backend"), kTaken);
         QTRY_COMPARE_WITH_TIMEOUT(answers("v6"), 1, 2000);
-        QCOMPARE(answer("v6").error, QStringLiteral("node_not_running"));
+        QVERIFY(answer("v6").ok);
+        QVERIFY(answer("v6").error.isEmpty());
+        const QJsonObject data = QJsonDocument::fromJson(answer("v6").second.toUtf8()).object();
+        QCOMPARE(data.value("allowed"), QJsonValue(false));
+        QCOMPARE(data.value("reason").toString(), QStringLiteral("node_not_running"));
+        QVERIFY(!data.contains("module"));
         QVERIFY(in->voucherAccessRequest().isEmpty());
         QVERIFY(!granted);
     }

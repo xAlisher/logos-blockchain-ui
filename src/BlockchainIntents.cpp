@@ -161,10 +161,13 @@ void BlockchainIntents::take(const QString &dispatch, const QString &intent, con
             return;
         }
         // Not asked while the node can't serve vouchers: the asker says "start your node" instead
-        // of a yes that reads nothing yet (node_not_running).
+        // of a yes that reads nothing yet. Answered ok { allowed: false, reason }, not as an
+        // error: intents_module turns any provider error but cancelled, timeout, failed and
+        // bad_request into failed, which the asker can't tell from a grant that failed.
         if (const QString why = m_accessGate ? m_accessGate() : QString(); !why.isEmpty()) {
-            qInfo().noquote() << "blockchain_ui:" << kAllowVoucherAccess << "for" << requester << "refused:" << why;
-            respondIntent(dispatch, false, QStringLiteral("{}"), why);
+            qInfo().noquote() << "blockchain_ui:" << kAllowVoucherAccess << "for" << requester << "not allowed:" << why;
+            respondIntent(dispatch, true,
+                          compact({{QStringLiteral("allowed"), false}, {QStringLiteral("reason"), why}}), QString());
             return;
         }
         m_accessModule.insert(dispatch, module);

@@ -50,7 +50,9 @@ public:
 //                               yes or no (voucherAccessRequest); on yes the backend grants it in
 //                               blockchain_module, then it is answered { module, allowed: true };
 //                               on no, cancelled; a grant that failed, failed; while the node isn't
-//                               running, node_not_running, without asking. The intent decides
+//                               running, ok { allowed: false, reason: "node_not_running" },
+//                               without asking (an error code other than cancelled, timeout,
+//                               failed or bad_request reaches the asker as failed). The intent decides
 //                               nothing by itself: only the person's yes grants.
 //   blockchain.open_node        no params: a hand-off; Basecamp raises this app, answered ok.
 // Asks (askLezAccount(), from the Bridge page's button):
@@ -80,8 +82,8 @@ public:
     // before it is answered. False, and nothing answered, for a request not on screen.
     bool answerVoucherAccess(const QString &request, bool allow);
     void setGrant(std::function<QString(const QString &module)> grant) { m_grant = std::move(grant); }
-    // Why blockchain.node_access can't be asked now (an error code the asker is answered, such as
-    // node_not_running), or "" to ask the person.
+    // Why blockchain.node_access can't be asked now (the reason the asker is answered with
+    // allowed: false, such as node_not_running), or "" to ask the person.
     void setAccessGate(std::function<QString()> gate) { m_accessGate = std::move(gate); }
     // The module an app's request grants: its core module, the app's name with "_ui" swapped for
     // "_module" (participation_ui → participation_module), or the app itself; "" if not a name.
