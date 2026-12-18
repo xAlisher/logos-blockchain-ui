@@ -14,6 +14,7 @@ namespace {
 const QString kBridge = QStringLiteral("blockchain.bridge");
 const QString kReceiveAddress = QStringLiteral("blockchain.receive_address");
 const QString kAllowVoucherAccess = QStringLiteral("blockchain.node_access");
+const QString kOpenNode = QStringLiteral("blockchain.open_node");
 const QString kChooseDepositAccount = QStringLiteral("lez.choose_deposit_account");
 const QString kTaken = QStringLiteral("{\"ok\":true}");
 const QString kRefused = QStringLiteral("{\"ok\":false}");
@@ -84,7 +85,7 @@ qint64 BlockchainIntents::now()
 QString BlockchainIntents::deliver(const QString &dispatch, const QString &intent,
                                    const QString &paramsJson, const QString &requester)
 {
-    if (intent != kBridge && intent != kReceiveAddress && intent != kAllowVoucherAccess)
+    if (intent != kBridge && intent != kReceiveAddress && intent != kAllowVoucherAccess && intent != kOpenNode)
         return kRefused;
     // The close is done: the host may tear the backend down before an answer goes out, so it is
     // refused instead of taken.
@@ -144,6 +145,12 @@ void BlockchainIntents::take(const QString &dispatch, const QString &intent, con
                       target.refusal.isEmpty() ? QString() : QStringLiteral("bad_request"));
         return;
     }
+    if (intent == kOpenNode) {
+        // A hand-off: Basecamp raises this app as it delivers; arriving is the answer.
+        qInfo().noquote() << "blockchain_ui:" << kOpenNode << "for" << requester << "opens the app";
+        respondIntent(dispatch, true, QStringLiteral("{}"), QString());
+        return;
+    }
     if (intent == kAllowVoucherAccess) {
         // No params: the module is the asking app's own, from the name intents_module attests,
         // so no app can ask for another's. Nothing secret travels in the intent.
@@ -151,6 +158,13 @@ void BlockchainIntents::take(const QString &dispatch, const QString &intent, con
         if (module.isEmpty()) {
             qInfo().noquote() << "blockchain_ui:" << kAllowVoucherAccess << "for" << requester << "refused: bad_request";
             respondIntent(dispatch, false, QStringLiteral("{}"), QStringLiteral("bad_request"));
+            return;
+        }
+        // Not asked while the node can't serve vouchers: the asker says "start your node" instead
+        // of a yes that reads nothing yet (node_not_running).
+        if (const QString why = m_accessGate ? m_accessGate() : QString(); !why.isEmpty()) {
+            qInfo().noquote() << "blockchain_ui:" << kAllowVoucherAccess << "for" << requester << "refused:" << why;
+            respondIntent(dispatch, false, QStringLiteral("{}"), why);
             return;
         }
         m_accessModule.insert(dispatch, module);

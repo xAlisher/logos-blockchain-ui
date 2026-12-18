@@ -49,8 +49,10 @@ public:
 //                               (blockchain_module.voucher_secrets). Waits for the person to say
 //                               yes or no (voucherAccessRequest); on yes the backend grants it in
 //                               blockchain_module, then it is answered { module, allowed: true };
-//                               on no, cancelled; a grant that failed, failed. The intent decides
+//                               on no, cancelled; a grant that failed, failed; while the node isn't
+//                               running, node_not_running, without asking. The intent decides
 //                               nothing by itself: only the person's yes grants.
+//   blockchain.open_node        no params: a hand-off; Basecamp raises this app, answered ok.
 // Asks (askLezAccount(), from the Bridge page's button):
 //   lez.choose_deposit_account  the outcome in lezAccountAsk, the account checked as a hand-off is.
 //
@@ -78,6 +80,9 @@ public:
     // before it is answered. False, and nothing answered, for a request not on screen.
     bool answerVoucherAccess(const QString &request, bool allow);
     void setGrant(std::function<QString(const QString &module)> grant) { m_grant = std::move(grant); }
+    // Why blockchain.node_access can't be asked now (an error code the asker is answered, such as
+    // node_not_running), or "" to ask the person.
+    void setAccessGate(std::function<QString()> gate) { m_accessGate = std::move(gate); }
     // The module an app's request grants: its core module, the app's name with "_ui" swapped for
     // "_module" (participation_ui → participation_module), or the app itself; "" if not a name.
     static QString accessModuleOf(const QString &app);
@@ -159,6 +164,7 @@ private:
     QVariantMap m_accessShown;
     QHash<QString, QString> m_accessModule;
     std::function<QString(const QString &module)> m_grant;
+    std::function<QString()> m_accessGate;
     QTimer m_pickExpiry;
     QElapsedTimer m_clock;
 

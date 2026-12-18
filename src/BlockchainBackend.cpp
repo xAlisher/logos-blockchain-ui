@@ -975,6 +975,9 @@ BlockchainBackend::BlockchainBackend(QObject* parent)
         refreshVoucherAccess();
         return r.success ? QString() : (r.error.toString().isEmpty() ? QStringLiteral("refused") : r.error.toString());
     });
+    m_intents->setAccessGate([this] {
+        return status() == Running ? QString() : QStringLiteral("node_not_running");
+    });
     connect(m_intents, &BlockchainIntents::bridgeHandOffChanged, this,
             [this] { setBridgeHandOff(m_intents->bridgeHandOff()); });
     connect(m_intents, &BlockchainIntents::lezAccountAskChanged, this,

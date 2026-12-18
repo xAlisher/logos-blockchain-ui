@@ -190,6 +190,25 @@ private slots:
         QVERIFY(in->voucherAccessRequest().isEmpty());
     }
 
+    // While the node isn't running, nobody is asked and nothing is granted: node_not_running.
+    void aVoucherAccessWhileTheNodeIsDownIsAnsweredNodeNotRunning() {
+        bool granted = false;
+        in->setGrant([&granted](const QString &) { granted = true; return QString(); });
+        in->setAccessGate([] { return QStringLiteral("node_not_running"); });
+        QCOMPARE(in->deliver("v6", "blockchain.node_access", "{}", "participation_ui_backend"), kTaken);
+        QTRY_COMPARE_WITH_TIMEOUT(answers("v6"), 1, 2000);
+        QCOMPARE(answer("v6").error, QStringLiteral("node_not_running"));
+        QVERIFY(in->voucherAccessRequest().isEmpty());
+        QVERIFY(!granted);
+    }
+
+    // blockchain.open_node is a hand-off: answered ok at once, nothing held.
+    void openNodeIsAnsweredOk() {
+        QCOMPARE(in->deliver("o1", "blockchain.open_node", "{}", "participation_ui_backend"), kTaken);
+        QTRY_COMPARE_WITH_TIMEOUT(answers("o1"), 1, 2000);
+        QVERIFY(answer("o1").ok);
+    }
+
     // The module is the asking app's own, from the attested name: a param naming another app's
     // module changes nothing, and a requester with no name is bad_request, never shown.
     void aVoucherAccessIsOnlyEverForTheAskersOwnModule() {
