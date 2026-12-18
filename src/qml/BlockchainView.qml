@@ -201,7 +201,7 @@ Rectangle {
         onCancelled: function (reqId) { if (root.backend) root.backend.declineReceiveAddress(reqId) }
     }
 
-    // blockchain.allow_voucher_access: another app asks that its module may read this node's
+    // blockchain.node_access: another app asks that its module may read this node's
     // voucher secrets. Shown like a receive-address request: one at a time, following the backend.
     function showVoucherAccess() {
         const request = root.backend ? root.backend.voucherAccessRequest : null

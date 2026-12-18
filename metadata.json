@@ -23,7 +23,7 @@
   "provides": [
     { "intent": "blockchain.bridge", "handoff": true },
     { "intent": "blockchain.receive_address" },
-    { "intent": "blockchain.allow_voucher_access", "params": [{ "name": "module", "type": "string", "required": true }] }
+    { "intent": "blockchain.node_access" }
   ],
   "uses": [
     { "intent": "lez.choose_deposit_account", "cardinality": "single" }

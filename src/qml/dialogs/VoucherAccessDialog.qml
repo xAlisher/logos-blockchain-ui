@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import Logos.Theme
 import Logos.Controls
 
-// blockchain.allow_voucher_access: another app asks that its module may read this node's voucher
+// blockchain.node_access: another app asks that its module may read this node's voucher
 // secrets (blockchain_module.voucher_secrets), e.g. to claim participation points for them. The
 // person says yes or no here; only a yes grants, in blockchain_module, and Settings takes it back.
 // The app is named as Basecamp names it (host-attested), never as the app calls itself. Cancel,

@@ -148,13 +148,11 @@ private slots:
         QVERIFY(in->bridgeHandOff().isEmpty());
     }
 
-    // ---- blockchain.allow_voucher_access ----
+    // ---- blockchain.node_access ----
 
     QString shownAccess() const { return in->voucherAccessRequest().value("request").toString(); }
-    void accessOnScreen(const QString &dispatch, const QString &module = QStringLiteral("participation_module"),
-                        const QString &requester = QStringLiteral("participation_ui_backend")) {
-        const QString params = QStringLiteral("{\"module\":\"%1\"}").arg(module);
-        QCOMPARE(in->deliver(dispatch, "blockchain.allow_voucher_access", params, requester), kTaken);
+    void accessOnScreen(const QString &dispatch, const QString &requester = QStringLiteral("participation_ui_backend")) {
+        QCOMPARE(in->deliver(dispatch, "blockchain.node_access", "{}", requester), kTaken);
         QTRY_COMPARE_WITH_TIMEOUT(shownAccess(), dispatch, 2000);
     }
 
@@ -192,23 +190,22 @@ private slots:
         QVERIFY(in->voucherAccessRequest().isEmpty());
     }
 
-    // An app can name only its own module: another's, or no module, is bad_request, never shown.
-    void aVoucherAccessForAnotherAppsModuleIsRefused() {
-        bool granted = false;
-        in->setGrant([&granted](const QString &) { granted = true; return QString(); });
-        for (const auto &[dispatch, params] : {std::pair{"v3", R"({"module":"wallet_module"})"},
-                                              std::pair{"v4", R"({"module":"Participation Module"})"},
-                                              std::pair{"v5", R"({})"}}) {
-            QCOMPARE(in->deliver(dispatch, "blockchain.allow_voucher_access", params, "participation_ui_backend"), kTaken);
-            QTRY_COMPARE_WITH_TIMEOUT(answers(dispatch), 1, 2000);
-            QCOMPARE(answer(dispatch).error, QStringLiteral("bad_request"));
-        }
-        QVERIFY(in->voucherAccessRequest().isEmpty());
-        QVERIFY(!granted);
-        QVERIFY(BlockchainIntents::accessModuleFits("participation_ui", "participation_ui"));
-        QVERIFY(BlockchainIntents::accessModuleFits("participation_ui", "participation_module"));
-        QVERIFY(!BlockchainIntents::accessModuleFits("participation", "participation_module"));
-        QVERIFY(!BlockchainIntents::accessModuleFits("", "participation_module"));
+    // The module is the asking app's own, from the attested name: a param naming another app's
+    // module changes nothing, and a requester with no name is bad_request, never shown.
+    void aVoucherAccessIsOnlyEverForTheAskersOwnModule() {
+        QStringList granted;
+        in->setGrant([&granted](const QString &module) { granted << module; return QString(); });
+        QCOMPARE(in->deliver("v3", "blockchain.node_access", R"({"module":"wallet_module"})", "participation_ui_backend"), kTaken);
+        QTRY_COMPARE_WITH_TIMEOUT(shownAccess(), QStringLiteral("v3"), 2000);
+        QCOMPARE(in->voucherAccessRequest().value("module").toString(), QStringLiteral("participation_module"));
+        QVERIFY(in->answerVoucherAccess("v3", true));
+        QCOMPARE(granted, QStringList{"participation_module"});
+        QCOMPARE(in->deliver("v4", "blockchain.node_access", "{}", ""), kTaken);
+        QTRY_COMPARE_WITH_TIMEOUT(answers("v4"), 1, 2000);
+        QCOMPARE(answer("v4").error, QStringLiteral("bad_request"));
+        QCOMPARE(BlockchainIntents::accessModuleOf("participation_ui"), QStringLiteral("participation_module"));
+        QCOMPARE(BlockchainIntents::accessModuleOf("scanner"), QStringLiteral("scanner"));
+        QCOMPARE(BlockchainIntents::accessModuleOf("Not A Name"), QString());
     }
 
     // A grant that fails is not a yes: answered failed.

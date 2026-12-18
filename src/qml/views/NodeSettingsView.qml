@@ -318,7 +318,7 @@ ColumnLayout {
     // ---- Destructive ----
 
     // Who may read the node's voucher secrets: granted one by one, in a dialog, when an app asks
-    // (blockchain.allow_voucher_access); taken back here.
+    // (blockchain.node_access); taken back here.
     LogosFrame {
         objectName: "voucherAccessCard"
         Layout.fillWidth: true

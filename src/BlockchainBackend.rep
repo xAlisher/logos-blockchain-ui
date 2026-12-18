@@ -255,7 +255,7 @@ class BlockchainBackend
     PROP(QVariantMap receiveAddressRequest READONLY)
     SLOT(bool answerReceiveAddress(QString request, QString address))
     SLOT(void declineReceiveAddress(QString request))
-    // blockchain.allow_voucher_access waiting for the person: { request, requester, module }
+    // blockchain.node_access waiting for the person: { request, requester, module }
     // (requester: the asking app as intents_module names it; module: its module that is to read
     // the node's voucher secrets), else empty. answerVoucherAccess(request, true) grants it in
     // blockchain_module (voucher_access_grant) and answers; false answers cancelled.

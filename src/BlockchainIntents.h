@@ -44,14 +44,13 @@ public:
 //                               or says why nothing was.
 //   blockchain.receive_address  waits for the person to pick an account (receiveAddressRequest);
 //                               answered { address, label }, or cancelled.
-//   blockchain.allow_voucher_access
-//                               params { module }: the asking app's module that is to read the
-//                               node's voucher secrets (blockchain_module.voucher_secrets). Waits
-//                               for the person to say yes or no (voucherAccessRequest); on yes the
-//                               backend grants it in blockchain_module, then it is answered
-//                               { module, allowed: true }; on no, cancelled. The intent decides
-//                               nothing by itself: only the person's yes grants, and only the
-//                               app's own module (see accessModuleFits) can be named.
+//   blockchain.node_access      no params: the asking app's module (accessModuleOf, from the name
+//                               intents_module attests) is to read the node's voucher secrets
+//                               (blockchain_module.voucher_secrets). Waits for the person to say
+//                               yes or no (voucherAccessRequest); on yes the backend grants it in
+//                               blockchain_module, then it is answered { module, allowed: true };
+//                               on no, cancelled; a grant that failed, failed. The intent decides
+//                               nothing by itself: only the person's yes grants.
 // Asks (askLezAccount(), from the Bridge page's button):
 //   lez.choose_deposit_account  the outcome in lezAccountAsk, the account checked as a hand-off is.
 //
@@ -79,9 +78,9 @@ public:
     // before it is answered. False, and nothing answered, for a request not on screen.
     bool answerVoucherAccess(const QString &request, bool allow);
     void setGrant(std::function<QString(const QString &module)> grant) { m_grant = std::move(grant); }
-    // Whether an app may ask for `module`: its own name, or its own core module, the app's name
-    // with "_ui" swapped for "_module" (participation_ui → participation_module).
-    static bool accessModuleFits(const QString &app, const QString &module);
+    // The module an app's request grants: its core module, the app's name with "_ui" swapped for
+    // "_module" (participation_ui → participation_module), or the app itself; "" if not a name.
+    static QString accessModuleOf(const QString &app);
     // The view has shown hand-off `n`.
     void takeBridgeHandOff(int n);
     void askLezAccount();

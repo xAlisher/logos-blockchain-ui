@@ -13,7 +13,7 @@ namespace {
 
 const QString kBridge = QStringLiteral("blockchain.bridge");
 const QString kReceiveAddress = QStringLiteral("blockchain.receive_address");
-const QString kAllowVoucherAccess = QStringLiteral("blockchain.allow_voucher_access");
+const QString kAllowVoucherAccess = QStringLiteral("blockchain.node_access");
 const QString kChooseDepositAccount = QStringLiteral("lez.choose_deposit_account");
 const QString kTaken = QStringLiteral("{\"ok\":true}");
 const QString kRefused = QStringLiteral("{\"ok\":false}");
@@ -145,10 +145,10 @@ void BlockchainIntents::take(const QString &dispatch, const QString &intent, con
         return;
     }
     if (intent == kAllowVoucherAccess) {
-        // Only a module name, and only the asking app's own: never secrets, never another app's.
-        const QJsonDocument doc = QJsonDocument::fromJson(paramsJson.toUtf8());
-        const QString module = doc.isObject() ? doc.object().value(QStringLiteral("module")).toString() : QString();
-        if (!accessModuleFits(app, module)) {
+        // No params: the module is the asking app's own, from the name intents_module attests,
+        // so no app can ask for another's. Nothing secret travels in the intent.
+        const QString module = accessModuleOf(app);
+        if (module.isEmpty()) {
             qInfo().noquote() << "blockchain_ui:" << kAllowVoucherAccess << "for" << requester << "refused: bad_request";
             respondIntent(dispatch, false, QStringLiteral("{}"), QStringLiteral("bad_request"));
             return;
@@ -162,15 +162,12 @@ void BlockchainIntents::take(const QString &dispatch, const QString &intent, con
     qInfo().noquote() << "blockchain_ui:" << kReceiveAddress << "for" << requester << "is on screen";
 }
 
-bool BlockchainIntents::accessModuleFits(const QString &app, const QString &module)
+QString BlockchainIntents::accessModuleOf(const QString &app)
 {
     static const QRegularExpression name(QStringLiteral("^[a-z0-9_]{1,64}$"));
-    if (app.isEmpty() || !name.match(module).hasMatch())
-        return false;
-    if (module == app)
-        return true;
     static const QString ui = QStringLiteral("_ui");
-    return app.endsWith(ui) && module == app.chopped(ui.size()) + QStringLiteral("_module");
+    const QString module = app.endsWith(ui) ? app.chopped(ui.size()) + QStringLiteral("_module") : app;
+    return name.match(app).hasMatch() && name.match(module).hasMatch() ? module : QString();
 }
 
 bool BlockchainIntents::answerVoucherAccess(const QString &request, bool allow)
