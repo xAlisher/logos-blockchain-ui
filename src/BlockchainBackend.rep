@@ -255,6 +255,17 @@ class BlockchainBackend
     PROP(QVariantMap receiveAddressRequest READONLY)
     SLOT(bool answerReceiveAddress(QString request, QString address))
     SLOT(void declineReceiveAddress(QString request))
+    // blockchain.allow_voucher_access waiting for the person: { request, requester, module }
+    // (requester: the asking app as intents_module names it; module: its module that is to read
+    // the node's voucher secrets), else empty. answerVoucherAccess(request, true) grants it in
+    // blockchain_module (voucher_access_grant) and answers; false answers cancelled.
+    PROP(QVariantMap voucherAccessRequest READONLY)
+    SLOT(bool answerVoucherAccess(QString request, bool allow))
+    // The modules allowed to read the node's voucher secrets (blockchain_module's
+    // voucher_access_list), for Settings; revokeVoucherAccess takes one off.
+    PROP(QStringList voucherAccessGrants READONLY)
+    SLOT(void refreshVoucherAccess())
+    SLOT(bool revokeVoucherAccess(QString module))
     // blockchain.bridge, answered on arrival: { n, source, accountId, accountIdHex, label,
     // depositCode }, or { n, source, refused: not_an_account|unknown_channel|bad_deposit_code }.
     // The view opens Wallet → Bridge with it, then takeBridgeHandOff(n).

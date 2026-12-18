@@ -148,6 +148,86 @@ private slots:
         QVERIFY(in->bridgeHandOff().isEmpty());
     }
 
+    // ---- blockchain.allow_voucher_access ----
+
+    QString shownAccess() const { return in->voucherAccessRequest().value("request").toString(); }
+    void accessOnScreen(const QString &dispatch, const QString &module = QStringLiteral("participation_module"),
+                        const QString &requester = QStringLiteral("participation_ui_backend")) {
+        const QString params = QStringLiteral("{\"module\":\"%1\"}").arg(module);
+        QCOMPARE(in->deliver(dispatch, "blockchain.allow_voucher_access", params, requester), kTaken);
+        QTRY_COMPARE_WITH_TIMEOUT(shownAccess(), dispatch, 2000);
+    }
+
+    // On screen with the asking app as intents_module names it and the module it names; a yes
+    // grants that module, then answers { module, allowed: true }, once.
+    void aVoucherAccessYesGrantsThenAnswers() {
+        QStringList granted;
+        in->setGrant([&granted](const QString &module) { granted << module; return QString(); });
+        accessOnScreen("v1");
+        QCOMPARE(in->voucherAccessRequest().value("requester").toString(), QStringLiteral("participation_ui"));
+        QCOMPARE(in->voucherAccessRequest().value("module").toString(), QStringLiteral("participation_module"));
+        QVERIFY(granted.isEmpty());                              // nothing before the yes
+        QVERIFY(!in->answerVoucherAccess("other", true));        // not the request on screen
+        QVERIFY(in->answerVoucherAccess("v1", true));
+        QCOMPARE(granted, QStringList{"participation_module"});
+        QVERIFY(in->voucherAccessRequest().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(answers("v1"), 1, 2000);
+        QVERIFY(answer("v1").ok);
+        const QJsonObject data = QJsonDocument::fromJson(answer("v1").second.toUtf8()).object();
+        QCOMPARE(data.value("module").toString(), QStringLiteral("participation_module"));
+        QCOMPARE(data.value("allowed").toBool(), true);
+        QVERIFY(!in->answerVoucherAccess("v1", true));           // answered once
+        QCOMPARE(granted.size(), 1);
+    }
+
+    // A no grants nothing and answers cancelled.
+    void aVoucherAccessNoGrantsNothing() {
+        QStringList granted;
+        in->setGrant([&granted](const QString &module) { granted << module; return QString(); });
+        accessOnScreen("v2");
+        QVERIFY(in->answerVoucherAccess("v2", false));
+        QTRY_COMPARE_WITH_TIMEOUT(answers("v2"), 1, 2000);
+        QCOMPARE(answer("v2").error, QStringLiteral("cancelled"));
+        QVERIFY(granted.isEmpty());
+        QVERIFY(in->voucherAccessRequest().isEmpty());
+    }
+
+    // An app can name only its own module: another's, or no module, is bad_request, never shown.
+    void aVoucherAccessForAnotherAppsModuleIsRefused() {
+        bool granted = false;
+        in->setGrant([&granted](const QString &) { granted = true; return QString(); });
+        for (const auto &[dispatch, params] : {std::pair{"v3", R"({"module":"wallet_module"})"},
+                                              std::pair{"v4", R"({"module":"Participation Module"})"},
+                                              std::pair{"v5", R"({})"}}) {
+            QCOMPARE(in->deliver(dispatch, "blockchain.allow_voucher_access", params, "participation_ui_backend"), kTaken);
+            QTRY_COMPARE_WITH_TIMEOUT(answers(dispatch), 1, 2000);
+            QCOMPARE(answer(dispatch).error, QStringLiteral("bad_request"));
+        }
+        QVERIFY(in->voucherAccessRequest().isEmpty());
+        QVERIFY(!granted);
+        QVERIFY(BlockchainIntents::accessModuleFits("participation_ui", "participation_ui"));
+        QVERIFY(BlockchainIntents::accessModuleFits("participation_ui", "participation_module"));
+        QVERIFY(!BlockchainIntents::accessModuleFits("participation", "participation_module"));
+        QVERIFY(!BlockchainIntents::accessModuleFits("", "participation_module"));
+    }
+
+    // A grant that fails is not a yes: answered failed.
+    void aFailedGrantIsAnsweredFailed() {
+        in->setGrant([](const QString &) { return QStringLiteral("not_allowed: only the Blockchain app"); });
+        accessOnScreen("v6");
+        QVERIFY(!in->answerVoucherAccess("v6", true));
+        QTRY_COMPARE_WITH_TIMEOUT(answers("v6"), 1, 2000);
+        QCOMPARE(answer("v6").error, QStringLiteral("failed"));
+    }
+
+    // The close answers the request on screen cancelled.
+    void theCloseCancelsAVoucherAccessRequest() {
+        accessOnScreen("v7");
+        in->beginUnload();
+        QTRY_COMPARE_WITH_TIMEOUT(answers("v7"), 1, 2000);
+        QCOMPARE(answer("v7").error, QStringLiteral("cancelled"));
+    }
+
     // ---- blockchain.receive_address ----
 
     // On screen for the person, named by the asking app; the pick answers { address, label },

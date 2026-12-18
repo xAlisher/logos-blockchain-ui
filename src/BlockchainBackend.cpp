@@ -964,6 +964,17 @@ BlockchainBackend::BlockchainBackend(QObject* parent)
     m_intentsPort = std::move(port);
     connect(m_intents, &BlockchainIntents::receiveAddressRequestChanged, this,
             [this] { setReceiveAddressRequest(m_intents->receiveAddressRequest()); });
+    connect(m_intents, &BlockchainIntents::voucherAccessRequestChanged, this,
+            [this] { setVoucherAccessRequest(m_intents->voucherAccessRequest()); });
+    // The person's yes, granted in blockchain_module, which takes grants from this app only.
+    m_intents->setGrant([this](const QString& module) -> QString {
+        if (!m_blockchainClient)
+            return QStringLiteral("Module not initialized.");
+        const LogosResult r = result::toLogosResult(m_blockchainClient->invokeRemoteMethod(
+            BLOCKCHAIN_MODULE_NAME, QStringLiteral("voucher_access_grant"), module));
+        refreshVoucherAccess();
+        return r.success ? QString() : (r.error.toString().isEmpty() ? QStringLiteral("refused") : r.error.toString());
+    });
     connect(m_intents, &BlockchainIntents::bridgeHandOffChanged, this,
             [this] { setBridgeHandOff(m_intents->bridgeHandOff()); });
     connect(m_intents, &BlockchainIntents::lezAccountAskChanged, this,
@@ -1256,6 +1267,7 @@ void BlockchainBackend::onContextReady()
     }
 
     m_blockchainClient = m_logosAPI->getClient(BLOCKCHAIN_MODULE_NAME);
+    refreshVoucherAccess();
 
     // Fires as soon as it is switched on, not one interval later: opening the
     // Mining tab used to show the previous visit's number for five seconds with
@@ -4515,6 +4527,39 @@ bool BlockchainBackend::answerReceiveAddress(QString request, QString address)
 void BlockchainBackend::declineReceiveAddress(QString request)
 {
     m_intents->declineReceiveAddress(request);
+}
+
+bool BlockchainBackend::answerVoucherAccess(QString request, bool allow)
+{
+    return m_intents->answerVoucherAccess(request, allow);
+}
+
+void BlockchainBackend::refreshVoucherAccess()
+{
+    if (!m_blockchainClient)
+        return;
+    const LogosResult r = result::toLogosResult(m_blockchainClient->invokeRemoteMethod(
+        BLOCKCHAIN_MODULE_NAME, QStringLiteral("voucher_access_list")));
+    QStringList modules;
+    if (r.success) {
+        const QJsonValue value = r.value.canConvert<QString>()
+            ? QJsonDocument::fromJson(r.value.toString().toUtf8()).object().value(QStringLiteral("allowed"))
+            : QJsonValue::fromVariant(r.value.toMap().value(QStringLiteral("allowed")));
+        for (const QJsonValue& v : value.toArray())
+            modules << v.toString();
+    }
+    // A blockchain_module without the call (not our fork) lists nothing.
+    setVoucherAccessGrants(modules);
+}
+
+bool BlockchainBackend::revokeVoucherAccess(QString module)
+{
+    if (!m_blockchainClient)
+        return false;
+    const LogosResult r = result::toLogosResult(m_blockchainClient->invokeRemoteMethod(
+        BLOCKCHAIN_MODULE_NAME, QStringLiteral("voucher_access_revoke"), module));
+    refreshVoucherAccess();
+    return r.success;
 }
 
 void BlockchainBackend::takeBridgeHandOff(int n)

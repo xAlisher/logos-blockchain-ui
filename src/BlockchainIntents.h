@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <functional>
+#include <QHash>
 
 #include "PickBook.h"
 #include "intent_replies.h"
@@ -43,6 +44,14 @@ public:
 //                               or says why nothing was.
 //   blockchain.receive_address  waits for the person to pick an account (receiveAddressRequest);
 //                               answered { address, label }, or cancelled.
+//   blockchain.allow_voucher_access
+//                               params { module }: the asking app's module that is to read the
+//                               node's voucher secrets (blockchain_module.voucher_secrets). Waits
+//                               for the person to say yes or no (voucherAccessRequest); on yes the
+//                               backend grants it in blockchain_module, then it is answered
+//                               { module, allowed: true }; on no, cancelled. The intent decides
+//                               nothing by itself: only the person's yes grants, and only the
+//                               app's own module (see accessModuleFits) can be named.
 // Asks (askLezAccount(), from the Bridge page's button):
 //   lez.choose_deposit_account  the outcome in lezAccountAsk, the account checked as a hand-off is.
 //
@@ -65,6 +74,14 @@ public:
     // screen: false, and nothing answered, otherwise.
     bool answerReceiveAddress(const QString &request, const QString &address);
     void declineReceiveAddress(const QString &request);
+    // The person's answer to the voucher access request on screen. A yes grants through `grant`
+    // (set by the backend: blockchain_module.voucher_access_grant; "" or the reason it failed)
+    // before it is answered. False, and nothing answered, for a request not on screen.
+    bool answerVoucherAccess(const QString &request, bool allow);
+    void setGrant(std::function<QString(const QString &module)> grant) { m_grant = std::move(grant); }
+    // Whether an app may ask for `module`: its own name, or its own core module, the app's name
+    // with "_ui" swapped for "_module" (participation_ui → participation_module).
+    static bool accessModuleFits(const QString &app, const QString &module);
     // The view has shown hand-off `n`.
     void takeBridgeHandOff(int n);
     void askLezAccount();
@@ -82,6 +99,9 @@ public:
 
     // { request, requester } while one waits for the person, else empty.
     QVariantMap receiveAddressRequest() const { return m_pickShown; }
+    // { request, requester, module } while a voucher access request waits for the person, else
+    // empty. `requester` is the asking app's name as intents_module names it, not a claim of its.
+    QVariantMap voucherAccessRequest() const { return m_accessShown; }
     // { n, source, accountId, accountIdHex, label, depositCode } or { n, source, refused }, until
     // the view has taken it; else empty. The latest wins: one the view hasn't taken yet is
     // replaced by the next (a Bridge page fills in one recipient), though both were answered ok.
@@ -97,6 +117,7 @@ public:
 
 signals:
     void receiveAddressRequestChanged();
+    void voucherAccessRequestChanged();
     void bridgeHandOffChanged();
     void lezAccountAskChanged();
     void unloadFinished();
@@ -105,6 +126,7 @@ private:
     void take(const QString &dispatch, const QString &intent, const QString &paramsJson,
               const QString &requester, quint64 epoch);
     void answerPicks(const PickBook::Answers &answers);
+    void answerAccess(const PickBook::Answers &answers);
     void respondIntent(const QString &dispatch, bool ok, const QString &dataJson, const QString &error);
     void sendIntentAnswer(const QString &dispatch, bool ok, const QString &dataJson, const QString &error,
                           int attempt, bool last);
@@ -133,6 +155,11 @@ private:
 
     PickBook m_picks;
     QVariantMap m_pickShown;
+    // blockchain.allow_voucher_access: the request on screen, and the module each names.
+    PickBook m_access;
+    QVariantMap m_accessShown;
+    QHash<QString, QString> m_accessModule;
+    std::function<QString(const QString &module)> m_grant;
     QTimer m_pickExpiry;
     QElapsedTimer m_clock;
 

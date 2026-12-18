@@ -201,12 +201,32 @@ Rectangle {
         onCancelled: function (reqId) { if (root.backend) root.backend.declineReceiveAddress(reqId) }
     }
 
+    // blockchain.allow_voucher_access: another app asks that its module may read this node's
+    // voucher secrets. Shown like a receive-address request: one at a time, following the backend.
+    function showVoucherAccess() {
+        const request = root.backend ? root.backend.voucherAccessRequest : null
+        const id = request ? String(request.request || "") : ""
+        if (id.length > 0) {
+            if (!voucherAccessDialog.visible || voucherAccessDialog.requestId !== id)
+                voucherAccessDialog.ask(id, String(request.requester || ""), String(request.module || ""))
+        }
+        else if (voucherAccessDialog.visible)
+            voucherAccessDialog.dismiss()
+    }
+
+    VoucherAccessDialog {
+        id: voucherAccessDialog
+        onAllowed: function (reqId) { if (root.backend) root.backend.answerVoucherAccess(reqId, true) }
+        onCancelled: function (reqId) { if (root.backend) root.backend.answerVoucherAccess(reqId, false) }
+    }
+
     Connections {
         target: root.backend
         enabled: root.backend !== null
         ignoreUnknownSignals: true
         function onBridgeHandOffChanged() { if (root.ready) root.showBridgeHandOff() }
         function onReceiveAddressRequestChanged() { if (root.ready) root.showReceiveAddress() }
+        function onVoucherAccessRequestChanged() { if (root.ready) root.showVoucherAccess() }
         function onLezAccountAskChanged() { if (root.ready) bridge.showAsk(root.backend.lezAccountAsk) }
     }
 
@@ -216,6 +236,7 @@ Rectangle {
         bridge.showHeldAsk(root.backend.lezAccountAsk || ({}))
         root.showBridgeHandOff()
         root.showReceiveAddress()
+        root.showVoucherAccess()
     }
 
     Connections {
@@ -1295,6 +1316,10 @@ Rectangle {
                         onResetDatabaseRequested: if (root.backend)
                                                       resetDatabaseDialog.ask(root.backend.nodeDataDir)
                         nodeKeystorePath: root.backend ? root.backend.nodeKeystorePath : ""
+                        voucherAccessGrants: root.backend ? root.backend.voucherAccessGrants : []
+                        onVoucherAccessRevokeRequested: function(module) {
+                            if (root.backend) root.backend.revokeVoucherAccess(module)
+                        }
                         onBackupKeystoreRequested: function(destinationPath) {
                         if (!root.backend) return
                         logos.watch(

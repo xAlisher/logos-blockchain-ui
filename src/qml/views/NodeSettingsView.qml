@@ -39,6 +39,10 @@ ColumnLayout {
     property string backupError: ""
     onBackupErrorChanged: backupResultNotice.shown = root.backupError.length > 0
 
+    // Modules allowed to read the node's voucher secrets (blockchain_module's voucher_access_list).
+    property var voucherAccessGrants: []
+    signal voucherAccessRevokeRequested(string module)
+
     signal backupKeystoreRequested(string destinationPath)
     signal userConfigSelected(string path)
     signal deploymentConfigSelected(string path)
@@ -312,6 +316,62 @@ ColumnLayout {
     }
 
     // ---- Destructive ----
+
+    // Who may read the node's voucher secrets: granted one by one, in a dialog, when an app asks
+    // (blockchain.allow_voucher_access); taken back here.
+    LogosFrame {
+        objectName: "voucherAccessCard"
+        Layout.fillWidth: true
+        padding: Theme.spacing.large
+        backgroundColor: Theme.palette.surfaceRaised
+        borderColor: "transparent"
+        radius: Theme.spacing.radiusLarge
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spacing.small
+
+            LogosText {
+                Layout.bottomMargin: Theme.spacing.small
+                text: qsTr("Voucher access")
+                color: Theme.palette.text
+                font.pixelSize: Theme.typography.panelTitleText
+                font.weight: Theme.typography.weightMedium
+            }
+
+            LogosText {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: root.voucherAccessGrants.length > 0
+                      ? qsTr("These modules can read your node's vouchers. With a voucher a module "
+                             + "can also claim its block reward if you haven't yet.")
+                      : qsTr("No app can read your node's vouchers.")
+                color: Theme.palette.textSecondary
+                font.pixelSize: Theme.typography.secondaryText
+            }
+
+            Repeater {
+                model: root.voucherAccessGrants
+                delegate: RowLayout {
+                    required property string modelData
+                    Layout.fillWidth: true
+                    LogosText {
+                        objectName: "voucherAccessGrant"
+                        Layout.fillWidth: true
+                        text: modelData
+                        elide: Text.ElideRight
+                        color: Theme.palette.text
+                        font.pixelSize: Theme.typography.secondaryText
+                    }
+                    LogosButton {
+                        objectName: "voucherAccessRevoke"
+                        text: qsTr("Revoke")
+                        onClicked: root.voucherAccessRevokeRequested(modelData)
+                    }
+                }
+            }
+        }
+    }
+
     LogosFrame {
         Layout.fillWidth: true
         padding: Theme.spacing.large

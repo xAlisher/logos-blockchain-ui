@@ -13,6 +13,7 @@ namespace {
 
 const QString kBridge = QStringLiteral("blockchain.bridge");
 const QString kReceiveAddress = QStringLiteral("blockchain.receive_address");
+const QString kAllowVoucherAccess = QStringLiteral("blockchain.allow_voucher_access");
 const QString kChooseDepositAccount = QStringLiteral("lez.choose_deposit_account");
 const QString kTaken = QStringLiteral("{\"ok\":true}");
 const QString kRefused = QStringLiteral("{\"ok\":false}");
@@ -83,7 +84,7 @@ qint64 BlockchainIntents::now()
 QString BlockchainIntents::deliver(const QString &dispatch, const QString &intent,
                                    const QString &paramsJson, const QString &requester)
 {
-    if (intent != kBridge && intent != kReceiveAddress)
+    if (intent != kBridge && intent != kReceiveAddress && intent != kAllowVoucherAccess)
         return kRefused;
     // The close is done: the host may tear the backend down before an answer goes out, so it is
     // refused instead of taken.
@@ -143,8 +144,78 @@ void BlockchainIntents::take(const QString &dispatch, const QString &intent, con
                       target.refusal.isEmpty() ? QString() : QStringLiteral("bad_request"));
         return;
     }
+    if (intent == kAllowVoucherAccess) {
+        // Only a module name, and only the asking app's own: never secrets, never another app's.
+        const QJsonDocument doc = QJsonDocument::fromJson(paramsJson.toUtf8());
+        const QString module = doc.isObject() ? doc.object().value(QStringLiteral("module")).toString() : QString();
+        if (!accessModuleFits(app, module)) {
+            qInfo().noquote() << "blockchain_ui:" << kAllowVoucherAccess << "for" << requester << "refused: bad_request";
+            respondIntent(dispatch, false, QStringLiteral("{}"), QStringLiteral("bad_request"));
+            return;
+        }
+        m_accessModule.insert(dispatch, module);
+        answerAccess(m_access.take(dispatch.toStdString(), app.toStdString(), now()));
+        qInfo().noquote() << "blockchain_ui:" << kAllowVoucherAccess << "for" << requester << "is on screen";
+        return;
+    }
     answerPicks(m_picks.take(dispatch.toStdString(), app.toStdString(), now()));
     qInfo().noquote() << "blockchain_ui:" << kReceiveAddress << "for" << requester << "is on screen";
+}
+
+bool BlockchainIntents::accessModuleFits(const QString &app, const QString &module)
+{
+    static const QRegularExpression name(QStringLiteral("^[a-z0-9_]{1,64}$"));
+    if (app.isEmpty() || !name.match(module).hasMatch())
+        return false;
+    if (module == app)
+        return true;
+    static const QString ui = QStringLiteral("_ui");
+    return app.endsWith(ui) && module == app.chopped(ui.size()) + QStringLiteral("_module");
+}
+
+bool BlockchainIntents::answerVoucherAccess(const QString &request, bool allow)
+{
+    if (!allow) {
+        answerAccess(m_access.decline(request.toStdString()));
+        return true;
+    }
+    if (!m_access.pick(request.toStdString()))
+        return false;
+    const QString module = m_accessModule.take(request);
+    // Fail closed: no grantor, or a grant that failed, is not a yes.
+    const QString failed = m_grant ? m_grant(module) : QStringLiteral("no way to blockchain_module");
+    answerAccess({});
+    if (!failed.isEmpty()) {
+        qWarning().noquote() << "blockchain_ui:" << kAllowVoucherAccess << "grant failed:" << failed;
+        respondIntent(request, false, QStringLiteral("{}"), QStringLiteral("failed"));
+        return false;
+    }
+    qInfo().noquote() << "blockchain_ui:" << kAllowVoucherAccess << "granted" << module;
+    respondIntent(request, true,
+                  compact({{QStringLiteral("module"), module}, {QStringLiteral("allowed"), true}}), QString());
+    return true;
+}
+
+// Sends each refusal, then shows the voucher access request that waits, if any.
+void BlockchainIntents::answerAccess(const PickBook::Answers &answers)
+{
+    for (const auto &a : answers) {
+        const QString dispatch = QString::fromStdString(a.dispatch);
+        m_accessModule.remove(dispatch);
+        qInfo().noquote() << "blockchain_ui:" << kAllowVoucherAccess << "answered" << QString::fromStdString(a.error)
+                          << "(" + QString::fromStdString(a.why) + ")";
+        respondIntent(dispatch, false, QStringLiteral("{}"), QString::fromStdString(a.error));
+    }
+    const QString shown = QString::fromStdString(m_access.shownDispatch());
+    const QVariantMap next = shown.isEmpty()
+        ? QVariantMap()
+        : QVariantMap{{QStringLiteral("request"), shown},
+                      {QStringLiteral("requester"), QString::fromStdString(m_access.shownRequester())},
+                      {QStringLiteral("module"), m_accessModule.value(shown)}};
+    if (next != m_accessShown) {
+        m_accessShown = next;
+        emit voucherAccessRequestChanged();
+    }
 }
 
 bool BlockchainIntents::answerReceiveAddress(const QString &request, const QString &address)
@@ -330,8 +401,10 @@ void BlockchainIntents::intentsRestarted(bool gone)
     qInfo() << "blockchain_ui: intents_module started over; its requests are gone";
     // Delivered: no asker is left to answer, so the request on screen comes down unanswered,
     // and answers waiting to be sent again go nowhere.
-    const std::size_t dropped = m_picks.forget();
+    const std::size_t dropped = m_picks.forget() + m_access.forget();
+    m_accessModule.clear();
     answerPicks({});
+    answerAccess({});
     for (std::size_t i = 0; i < dropped; ++i)
         release();
     for (auto it = m_answersDue.cbegin(); it != m_answersDue.cend(); ++it)
@@ -495,6 +568,7 @@ bool BlockchainIntents::beginUnload()
     for (auto it = due.cbegin(); it != due.cend(); ++it)
         sendIntentAnswer(it.key(), it->ok, it->dataJson, it->error, it->attempt + 1, true);
     answerPicks(m_picks.closeAll());
+    answerAccess(m_access.closeAll());
     // A reply still to come, replaced or not, is waited for and withdraws what intents_module took
     // (asked()); an open request is withdrawn now.
     m_held += m_ask.asking.close();

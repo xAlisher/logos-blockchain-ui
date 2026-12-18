@@ -72,6 +72,9 @@ public:
                     const QString& requester);
     bool answerReceiveAddress(QString request, QString address) override;
     void declineReceiveAddress(QString request) override;
+    bool answerVoucherAccess(QString request, bool allow) override;
+    void refreshVoucherAccess() override;
+    bool revokeVoucherAccess(QString module) override;
     void takeBridgeHandOff(int n) override;
     void askLezDepositAccount() override;
 
