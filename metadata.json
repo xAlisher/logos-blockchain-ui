@@ -1,19 +1,31 @@
 {
   "name": "blockchain_ui",
   "display_name": "Blockchain",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "type": "ui_qml",
   "category": "blockchain",
   "description": "Blockchain UI module for the Logos application",
   "main": "blockchain_ui_plugin",
+  "backend": "module",
   "icon": "src/icons/blockchain.png",
   "view": "qml/BlockchainView.qml",
+  "codegen": { "rep": "src/BlockchainBackend.rep", "backend_class": "BlockchainBackend", "backend_header": "BlockchainBackend.h" },
   "dependencies": [{ "name": "blockchain_module", "version": ">=0.4.0" }],
+  "interface_dependencies": [
+    { "name": "intents", "file": "contracts/intents.lidl", "input": "logos-intents-module" }
+  ],
   "bootstrap_peers": [
     "/ip4/65.109.51.37/udp/3000/quic-v1/p2p/12D3KooWFrouXfmrR4nsLMtE7wu15DoMJ6VtoUtHinREZCvbWHar",
     "/ip4/65.109.51.37/udp/3001/quic-v1/p2p/12D3KooWJRGau8M1rjT7R5e4YYsgdFhsMX35nRDtMwCDjxQkXAHz",
     "/ip4/65.109.51.37/udp/3002/quic-v1/p2p/12D3KooWQXJavMDTRscjauFSgVAB1VLB6Rzpy2uY5SU9Tk7927tb",
     "/ip4/65.109.51.37/udp/50001/quic-v1/p2p/12D3KooWSQc7CcGtvWDPF1yCbBthFnQjprfCVHmfmNDUrSmqQsU1"
+  ],
+  "provides": [
+    { "intent": "blockchain.bridge", "handoff": true },
+    { "intent": "blockchain.receive_address" }
+  ],
+  "uses": [
+    { "intent": "lez.choose_deposit_account", "cardinality": "single" }
   ],
   "lez_channel_id": "0404040404040404040404040404040404040404040404040404040404040404",
   "nix": {

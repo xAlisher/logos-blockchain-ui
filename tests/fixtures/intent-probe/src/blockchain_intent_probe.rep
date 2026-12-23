@@ -1,0 +1,16 @@
+// Test fixture: asks intents_module for an intent and publishes what came back.
+class BlockchainIntentProbe
+{
+    // `paramsJson` is a JSON object.
+    SLOT(void ask(QString intent, QString paramsJson))
+    // The latest request's outcome: "asking", "waiting", "ok", "error: <code>" or "refused: <why>".
+    PROP(QString outcome="" READONLY)
+    // The latest answer's data, as JSON ("" until one came with data).
+    PROP(QString resultJson="" READONLY)
+
+    // As a provider of what the Blockchain app asks for (lez.choose_deposit_account): the latest
+    // delivery, { n, intent, params, requester } (n counts them), and what the next one is
+    // answered: error "" is ok with `dataJson`, `hold` nothing at all, else that error code.
+    PROP(QString deliveredJson="" READONLY)
+    SLOT(void answerWith(QString error, QString dataJson))
+}

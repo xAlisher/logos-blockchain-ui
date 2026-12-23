@@ -41,18 +41,14 @@ LogosDialog {
 
     readonly property Item hostOverlay: Overlay.overlay
     parent: hostOverlay
-    anchors.centerIn: parent
 
     title: d.changing ? qsTr("Change auto-claim targets") : qsTr("Set up auto-claim")
     modal: true
     closePolicy: root.busy ? Popup.NoAutoClose
                            : Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    width: hostOverlay ? Math.min(600, hostOverlay.width - 2 * Theme.spacing.xxlarge) : 600
-    readonly property real maxHeight:
-        hostOverlay ? hostOverlay.height - 2 * Theme.spacing.xxlarge : 600
-    height: Math.min(implicitHeight, maxHeight)
+    preferredWidth: 600
 
-    contentItem: ColumnLayout {
+    body: ColumnLayout {
         spacing: Theme.spacing.medium
 
         PowAutoClaimTargets {

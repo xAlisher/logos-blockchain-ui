@@ -43,7 +43,7 @@ class BlockchainBackend
     // config generated without these is a node that never finds the chain.
     PROP(QStringList bootstrapPeers READONLY)
     // The LEZ channel a deposit can be pre-filled with, read from the same
-    // metadata.json. Neither the LEZ wallet nor the indexer publishes the
+    // metadata.json. Neither the LEZ App nor the indexer publishes the
     // channel id, so a build that targets a known LEZ deployment carries it
     // here; empty means the deposit view offers no preset at all.
     PROP(QString lezChannelId READONLY)
@@ -212,6 +212,59 @@ class BlockchainBackend
     SLOT(QVariantMap getClaimableVouchers())
     SLOT(QVariantMap generateConfig(QString outputPath, QStringList initialPeers, int netPort, int blendPort, QString httpAddr, QString externalAddress, bool noPublicIpCheck, int deploymentMode, QString deploymentConfigPath, bool newNode))
     SLOT(QVariantMap getNotes(QString walletAddressHex, QString optionalTipHex))
+    // The channel's on-chain state, to check this build's LEZ channel exists on the
+    // network the node follows.
+    SLOT(QVariantMap getChannelState(QString channelIdHex))
+
+    // Bridge to LEZ. The whole deposit runs here: find a note worth exactly the amount
+    // (or make one with a transfer to yourself and wait for its block), then deposit it
+    // into this build's LEZ channel (lezChannelId; never one another app names). The
+    // amount-based deposit is never included (logos-blockchain#4337), hence whole notes.
+    // bridgeToLez answers at once whether it started; bridgeState reports the run:
+    // {active, step: finding|splitting|waiting|depositing|done|failed, amountLepta, to,
+    //  splitHash, hash, error}.
+    PROP(QVariantMap bridgeState READONLY)
+    SLOT(QVariantMap bridgeToLez(QString fromKeyHex, QString amount, QString depositCodeBase58, QString toLabel))
+
+    // How much one transfer can carry from an account: a transfer spends at most 32 notes
+    // (MAX_ZK_SIGNING_KEYS). noteLimits maps a watched address to
+    // {noteCount, maxOneTxLepta, limited}; it is re-read when that account's balance moves.
+    // noteLimits[address].limitsByRound lists that limit now and after each further combine
+    // round, simulated on the account's notes (CombinePlan.h), so a view can tell exactly how
+    // many rounds an amount needs; noteLimits[address].planComplete is false when the
+    // simulation stopped at 200 rounds, and its last entry is then not every note merged.
+    // noteLimits[address].ceilingLepta is the notes' total less the fee margin: no number of
+    // rounds makes one transfer carry more, so above it an amount can't fit, cut short or not.
+    // combineNotes merges the 32 largest notes with a transfer to the same account and
+    // waits for its block. combineUntilFits repeats that, one block per round, until one
+    // transfer can carry amountLepta; cancelCombine stops it after the current round. Any
+    // round's error or timeout stops it too. combineState reports both:
+    // {address, active, outcome: combined|fits|cancelled|cantfit|timeout|error, noteCount,
+    //  error, limitBeforeLepta, limitAfterLepta, until, round, rounds, targetLepta,
+    //  startedAtMs, cancelRequested}. rounds is 0 while more are left than the plan simulated.
+    PROP(QVariantMap noteLimits READONLY)
+    PROP(QVariantMap combineState READONLY)
+    SLOT(void watchNoteLimit(QString addressHex))
+    SLOT(QVariantMap combineNotes(QString addressHex))
+    SLOT(QVariantMap combineUntilFits(QString addressHex, QString amountLepta))
+    SLOT(void cancelCombine())
+    // ---- Intents, answered and asked only through intents_module (src/BlockchainIntents.h) ----
+    // blockchain.receive_address waiting for the person: { request, requester } (requester: the
+    // asking app), else empty. The view picks with answerReceiveAddress, which answers only one
+    // of this wallet's accounts for the request on screen, or closes with declineReceiveAddress.
+    PROP(QVariantMap receiveAddressRequest READONLY)
+    SLOT(bool answerReceiveAddress(QString request, QString address))
+    SLOT(void declineReceiveAddress(QString request))
+    // blockchain.bridge, answered on arrival: { n, source, accountId, accountIdHex, label,
+    // depositCode }, or { n, source, refused: not_an_account|unknown_channel|bad_deposit_code }.
+    // The view opens Wallet → Bridge with it, then takeBridgeHandOff(n).
+    PROP(QVariantMap bridgeHandOff READONLY)
+    SLOT(void takeBridgeHandOff(int n))
+    // lez.choose_deposit_account, asked from Bridge's "Choose LEZ account": { n, state:
+    // asking|ok|refused|error, target?, refused?, error? }. `target` as bridgeHandOff's account
+    // (source ""); `error` is intents_module's code, or unreachable when it didn't take the ask.
+    PROP(QVariantMap lezAccountAsk READONLY)
+    SLOT(void askLezDepositAccount())
     SLOT(QVariantMap channelDepositWithNotes(QString channelIdHex, QStringList inputNoteIdHexes, QString metadataBase58, QString changePublicKeyHex, QStringList fundingPublicKeyHexes, QString maxTxFee, QString optionalTipHex))
     // A stop the user asked for was refused. Deliberately a signal, not a state:
     // the node is still running and still catching up, so the status must keep
@@ -232,6 +285,20 @@ class BlockchainBackend
     // are undone by a node restart rather than by writing the config back.
     SLOT(QVariantMap powStartAutoClaim())
     SLOT(QVariantMap powStopAutoClaim())
+    // The mining plan (#116): whether the user wants to mine, a goal to stop at
+    // (none, a share of the network's stake, or a balance) and the hours mining may
+    // run in. Kept by this app, which starts and stops mining at runtime to follow
+    // it while the node runs. miningPlan reads:
+    //   { wanted, goalMode: 0 none|1 share|2 balance, sharePercent, goalBalanceLepta,
+    //     scheduleMode: 0 any time|1 between the hours, fromHour, toHour,
+    //     networkStakeLepta, goalLepta ("" without a goal), phase }
+    // phase is what the plan decides now: off, nodeOff, unknown, noPayee,
+    // capReached, goalUnknown, goalReached, outsideHours, catchingUp or mining. It
+    // acts only on a verdict: unknown, goalUnknown and nodeOff change nothing.
+    PROP(QVariantMap miningPlan READONLY)
+    // Changes the keys given, all or none: an unknown key or a value out of range
+    // refuses the whole call.
+    SLOT(QVariantMap changeMiningPlan(QVariantMap changes))
     // PoW config, edited into an already-generated user_config.yaml. The node
     // reads it once when its PoW service starts, so the wizard offers it while
     // the config is being written and before the node has ever run.

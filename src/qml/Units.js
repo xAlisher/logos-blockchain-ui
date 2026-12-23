@@ -12,7 +12,7 @@
 //
 //     format("1500000000")    → "1.5 " + SYMBOL  (grouped for the current locale)
 //     canonical("1500000000") → "1.5"       (ungrouped, '.', for copy buttons)
-//     normalizeInput("1.234,5") → "1234.5"  (locale text → canonical tokens)
+//     normalizeInput("0,01")  → "0.01"      (field text → canonical tokens)
 
 // The scale is the app's assertion, not the node's: the node publishes no
 // denomination. If this is ever wrong, every figure in the app is wrong by it.
@@ -101,6 +101,16 @@ function formatPlain(lepta, locale) {
     const parts = _split(lepta)
     return groupDigits(parts[0], groupSizesFor(loc), loc.groupSeparator)
          + _fraction(parts[1], loc.decimalPoint)
+}
+
+// As formatPlain(), ungrouped: for an amount field's text, which takes no
+// digit grouping (inputError()).
+function formatInput(lepta, locale) {
+    if (!_digitsOnly(lepta))
+        return ""
+    const loc = locale || Qt.locale()
+    const parts = _split(lepta)
+    return parts[0] + _fraction(parts[1], loc.decimalPoint)
 }
 
 // Short-form tokens for a tile that has to fit: "16.6", "1.23K", "18.45B", plus
@@ -269,40 +279,64 @@ function compareLepta(a, b) {
     return x < y ? -1 : (x > y ? 1 : 0)
 }
 
-// Strips grouping and normalises the decimal point to '.', so "1.234,5" (de)
-// and "1,234.5" (en) both become "1234.5". Locale knowledge stops here;
-// everything downstream sees canonical text.
-//
-// ONLY this locale's decimal point counts as one. Accepting '.' as well would
-// make "1.5" mean 1.5 to a de user and 15 to this function — a silent tenfold
-// error on a transfer. inputRegExp() refuses the other separator for the same
-// reason, so it cannot be typed in the first place.
-function normalizeInput(text, locale) {
-    const loc = locale || Qt.locale()
-    let out = ""
-    for (let i = 0; i < text.length; i++) {
-        const ch = text.charAt(i)
-        if (ch >= "0" && ch <= "9")
-            out += ch
-        else if (ch === loc.decimalPoint)
-            out += "."
-        // Anything else — group separators, spaces, the symbol — is dropped.
-    }
-    return out
+// An amount's decimal mark: "." or ",", whatever the locale, since people type
+// either (#140), or the locale's own.
+function _isDecimalMark(ch, loc) {
+    return ch === "." || ch === "," || ch === loc.decimalPoint
 }
 
-// What an amount field accepts while typing: digits and at most one decimal
-// separator followed by at most DECIMALS digits, since the token has no finer
-// unit than a lepta. Partial input ("", "1.") passes — the field must not
-// fight the user mid-word.
-//
-// Turning that text into lepta is NOT done here. The backend owns it: the u64
-// bound and the error messages belong with the code that owns correctness, and
-// one implementation beats two that can drift.
-function inputRegExp(locale) {
+// Why an amount field's text is no amount, in words; "" when it is one or is
+// empty. Amount fields have no validator: one drops a refused keystroke without
+// a word, and "1e3" became 13 or "0.01" 1 (#140). They keep what's typed, and
+// this says what's wrong:
+// - a figure that reads either way: a mark other than the locale's decimal
+//   mark, exactly three digits after it and more than zeros before, as
+//   "1,000" (en) or "1.000" (es). Asked about, never guessed.
+// - more than one mark, which is digit grouping.
+// - more than DECIMALS digits after the mark: the token has no finer unit.
+// - anything but digits and marks ("-1", "1e3", "1 000").
+function inputError(text, locale) {
     const loc = locale || Qt.locale()
-    // Escaped for the character class: '.' is literal there, but a locale
-    // separator could be anything.
-    const sep = loc.decimalPoint.replace(/[\\\]^-]/g, "\\$&")
-    return new RegExp("^[0-9]*(?:[" + sep + "][0-9]{0," + DECIMALS + "})?$")
+    const t = String(text || "").trim()
+    const m = /^([0-9]*)([^0-9])([0-9]{3})$/.exec(t)
+    if (m !== null && _isDecimalMark(m[2], loc) && m[2] !== loc.decimalPoint && !/^0*$/.test(m[1])) {
+        return qsTr("%1 could be %2 or %3. Type the one you mean.")
+            .arg(t)
+            .arg(formatInput(toLepta(m[1] + "." + m[3]), loc))
+            .arg(_stripLeadingZeros(m[1] + m[3]))
+    }
+    let marks = 0
+    let decimals = 0
+    for (let i = 0; i < t.length; i++) {
+        const ch = t.charAt(i)
+        if (ch >= "0" && ch <= "9") {
+            if (marks > 0)
+                ++decimals
+        } else if (_isDecimalMark(ch, loc)) {
+            ++marks
+        } else {
+            return qsTr("Only digits and one decimal mark.")
+        }
+    }
+    if (marks > 1)
+        return qsTr("Use one decimal mark, with no digit grouping.")
+    if (decimals > DECIMALS)
+        return qsTr("No more than %1 digits after the decimal mark.").arg(DECIMALS)
+    return ""
+}
+
+// An amount field's text as canonical tokens ("0,01" and "0.01" both become
+// "0.01"), or "" when it isn't one (inputError()). Locale knowledge stops
+// here; everything downstream sees canonical text.
+function normalizeInput(text, locale) {
+    const loc = locale || Qt.locale()
+    const t = String(text || "").trim()
+    if (inputError(t, loc) !== "")
+        return ""
+    let out = ""
+    for (let i = 0; i < t.length; i++) {
+        const ch = t.charAt(i)
+        out += ch >= "0" && ch <= "9" ? ch : "."
+    }
+    return out
 }

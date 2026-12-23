@@ -1,0 +1,80 @@
+name: CI
+
+# What this repo can assert without a node or Basecamp: the view asks and answers no intent
+# (the backend does, through intents_module), the intents' bookkeeping, the backend module
+# taking deliveries, the block list read through a replica as Basecamp reads it, and how the
+# amount fields read what's typed. The UI tests (`nix run .#ui-tests`) need Basecamp and run
+# locally.
+
+on:
+  pull_request:
+    branches: [master, main]
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  intents:
+    name: intents through the backend only (nix flake checks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: The view's QML asks and answers no intent; the bookkeeping and BlockchainIntents against a fake intents_module
+        run: |
+          nix build -L .#checks.x86_64-linux.no-view-intents .#checks.x86_64-linux.intent-units \
+            .#checks.x86_64-linux.intents
+
+  block-model:
+    name: the block list through Basecamp's replica (nix flake check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Replicas opened while blocks stream in, as a reopen during a sync does
+        run: nix build -L .#checks.x86_64-linux.block-model-replica
+
+  units:
+    name: amounts as typed, under Qt's own locales (nix flake check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Units.js takes "." and "," as the decimal mark, and refuses in words what is no amount, a figure that reads either way included
+        run: nix build -L .#checks.x86_64-linux.units
+
+  intent-provider:
+    name: the backend module takes deliveries (nix flake check)
+    runs-on: ubuntu-latest
+    # The module's closure includes the blockchain node, as in the doc-tests.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Setup Cachix
+        uses: cachix/cachix-action@v15
+        with:
+          name: logos-co
+          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+
+      - name: deliver() reaches BlockchainBackend, and the backend's metadata.json declares the intents
+        run: nix build -L .#checks.x86_64-linux.intent-provider

@@ -1,6 +1,11 @@
 #ifndef BLOCKCHAIN_BACKEND_H
 #define BLOCKCHAIN_BACKEND_H
 
+#include <memory>
+#include <optional>
+#include <QHash>
+#include <QSet>
+
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QHash>
@@ -12,8 +17,10 @@
 #include <QVariantMap>
 
 #include "rep_BlockchainBackend_source.h"
+#include "logos_module_context.h"
 
 #include "AccountsModel.h"
+#include "BlockchainIntents.h"
 #include "BlockModel.h"
 #include "ClaimLedger.h"
 #include "ClaimsModel.h"
@@ -33,7 +40,9 @@ class QTimer;
 // "<module>/<propertyName>" (see logos-view-module-runtime/ui-host/main.cpp).
 // QML acquires them via logos.model("blockchain_ui",
 // "accounts"|"blocks"|"claims"|"miningClaims").
-class BlockchainBackend : public BlockchainBackendSimpleSource
+// Runs as the core module blockchain_ui_backend ("backend": "module").
+class BlockchainBackend : public BlockchainBackendSimpleSource,
+                          public LogosModuleContext
 {
     Q_OBJECT
     Q_PROPERTY(AccountsModel* accounts READ accounts CONSTANT)
@@ -42,8 +51,29 @@ class BlockchainBackend : public BlockchainBackendSimpleSource
     Q_PROPERTY(ClaimsModel* miningClaims READ miningClaims CONSTANT)
 
 public:
-    explicit BlockchainBackend(LogosAPI* logosAPI, QObject* parent = nullptr);
+    explicit BlockchainBackend(QObject* parent = nullptr);
     ~BlockchainBackend() override;
+
+    // modules() is live from here: reads the module's metadata.json, then
+    // connects to the node module and subscribes to its events.
+    void onContextReady() override;
+protected:
+    // The app is closing: the intents it holds are answered cancelled and its ask withdrawn.
+    // Done once every answer and withdrawal has settled.
+    LogosShutdown aboutToUnload() override;
+
+public:
+
+    // intents_module's delivery, through the generated glue, which takes it from
+    // intents_module only: blockchain.bridge and blockchain.receive_address, handled by
+    // BlockchainIntents. One taken while the app closes is answered cancelled, and the close
+    // waits for each one's answer; once the close is done, one is refused.
+    QString deliver(const QString& dispatch, const QString& intent, const QString& paramsJson,
+                    const QString& requester);
+    bool answerReceiveAddress(QString request, QString address) override;
+    void declineReceiveAddress(QString request) override;
+    void takeBridgeHandOff(int n) override;
+    void askLezDepositAccount() override;
 
     AccountsModel* accounts() const { return m_accountsModel; }
     BlockModel* blocks() const { return m_blockModel; }
@@ -104,12 +134,20 @@ public slots:
                                     QStringList fundingPublicKeyHexes,
                                     QString maxTxFee,
                                     QString optionalTipHex) override;
+    QVariantMap getChannelState(QString channelIdHex) override;
+    QVariantMap bridgeToLez(QString fromKeyHex, QString amount, QString depositCodeBase58,
+                            QString toLabel) override;
+    void watchNoteLimit(QString addressHex) override;
+    QVariantMap combineNotes(QString addressHex) override;
+    QVariantMap combineUntilFits(QString addressHex, QString amountLepta) override;
+    void cancelCombine() override;
     QVariantMap powStartMining() override;
     QVariantMap powStopMining() override;
     QVariantMap powClaimableRewards() override;
     QVariantMap powClaim(QString claimAddressHex) override;
     QVariantMap powStartAutoClaim() override;
     QVariantMap powStopAutoClaim() override;
+    QVariantMap changeMiningPlan(QVariantMap changes) override;
     QVariantMap getConfigWalletKeys(QString configPath) override;
     QVariantMap getPowConfig(QString configPath) override;
     void refreshAccountRoles();
@@ -262,6 +300,11 @@ private:
     QStringList nodeLogTailLines() const;
     // Whether the node logged its own shutdown since this run started.
     bool nodeShutDownItself() const;
+    // blockchain_module outlives this backend, so an app update or a reopen
+    // loads a new backend beside a node that is still running.
+    void attachIfRunning(const QString& otherwise = QString());
+    void adoptRunningNode();
+    void nodeIsUp();
     QDateTime m_runStartedAt;
     bool m_selfStopTried = false;
     // Why the node stopped by itself, said once the reconciling stop lands.
@@ -302,6 +345,76 @@ private:
     // Consecutive probe misses. Reset by a successful probe and by any block
     // arriving, since a module pushing blocks is alive whatever the probe says.
     int m_livenessMisses = 0;
+
+    // --- Bridge to LEZ (bridgeToLez) ---
+    // One run at a time. Its inputs are fixed when it starts, so the form can change
+    // while it waits for a block.
+    struct BridgeJob {
+        QString from;
+        QString amountLepta;
+        QString metadataHex;
+        QString to;
+        QString splitHash;
+        int notePolls = 0;
+    };
+    BridgeJob m_bridgeJob;
+    QTimer* m_bridgeTimer = nullptr;
+    void setBridgeStep(const QString& step, const QVariantMap& extra = {});
+    void bridgeFindExactNote(bool firstLook);
+    void bridgeDepositNote(const QString& noteId);
+    void bridgeFail(const QString& error);
+
+    // --- Note limit (watchNoteLimit / combineNotes) ---
+    // TODO(logos-blockchain-module): read these from blockchain_module once it exposes
+    // them. The cap is MAX_ZK_SIGNING_KEYS (logos-blockchain kms/keys/src/keys/zk/public.rs).
+    static constexpr int kMaxTransferInputs = 32;
+    // Kept back from the largest notes' total to pay the fee; fees run ~0.00001, and a
+    // combine round gets the rest back as change (CombinePlan.h).
+    static constexpr quint64 kFeeMarginLepta = 1000000;
+    static constexpr quint64 kExpectedFeeLepta = 10000;
+    // A combine is done once the note count has dropped by about the 31 notes it folds
+    // in; this much slack covers notes mined or received meanwhile.
+    static constexpr int kCombineSlack = 10;
+    // Polls of 10 s before a transfer that hasn't reached a block is reported (10 min).
+    static constexpr int kMaxBlockPolls = 60;
+    QSet<QString> m_watchedNoteLimits;
+    QHash<QString, QString> m_noteLimitBalances; // the balance each limit was read at
+    QString m_combineAddress;
+    int m_combineCountBefore = 0;
+    int m_combinePolls = 0;
+    QTimer* m_combineTimer = nullptr;
+    QString m_combineLimitBefore;    // the one-transfer limit when the round started
+    // "Combine until it fits": rounds run back to back until one transfer carries the target.
+    bool m_untilActive = false;
+    bool m_untilCancel = false;
+    quint64 m_untilTarget = 0;
+    int m_untilRound = 0;
+    int m_untilRounds = 0;
+    qint64 m_untilStartedAtMs = 0;
+    QString m_untilLimitStart;       // the limit when the loop started, for "Up from"
+    // Sends one combining transfer for `address` and starts waiting for its block. Never
+    // ends the combine itself: when the round isn't sent, the caller ends it, once.
+    struct RoundStart {
+        enum Kind { Sent, Fits, Failed } kind;
+        QString error; // why, when Failed
+    };
+    RoundStart startCombineRound(const QString& address);
+    // Takes the address by value: callers pass m_combineAddress, which this clears first.
+    void finishCombine(QString address, const QString& outcome, const QString& error = {});
+    void publishCombineRunning(const QString& address);
+    // The account's notes as {id, value} or nullopt when they couldn't be read.
+    std::optional<QList<QPair<QString, quint64>>> readNotes(const QString& addressHex,
+                                                             QString* error = nullptr);
+    // Re-reads noteLimits[addressHex]; false when the notes couldn't be read (the entry is
+    // then left as it was).
+    bool updateNoteLimit(const QString& addressHex);
+    void refreshWatchedNoteLimits();
+    bool checkCombined();
+    // A combine round from `address` is in flight. Send and Bridge from it are refused
+    // meanwhile: the wallet reserves the round's notes, but a send would read as the round
+    // landing and a bridge's prepared note could be merged before its deposit.
+    bool combiningFrom(const QString& address) const;
+    bool bridgingFrom(const QString& address) const;
 
     LogosAPI* m_logosAPI = nullptr;
     LogosAPIClient* m_blockchainClient = nullptr;
@@ -401,6 +514,38 @@ private:
     // The switch was used this run, so the config no longer decides it. Without
     // this, the seed below would undo a stop the user had just asked for.
     bool m_autoClaimUserToggled = false;
+
+    // The intents this app answers and asks, through intents_module.
+    std::unique_ptr<IntentsPort> m_intentsPort;
+    BlockchainIntents* m_intents = nullptr;
+    // aboutToUnload() is still on the stack: a close done at once is reported by its return.
+    bool m_unloadReturning = false;
+
+    // ---- Mining plan (#116) ----
+    struct MiningPlan {
+        bool wanted = false;
+        // Until the node has been seen once, `wanted` follows what it is doing, so
+        // nobody's mining is switched off by an update.
+        bool wantedKnown = false;
+        int goalMode = 0;
+        double sharePercent = 0.5;
+        QString goalBalanceLepta = QStringLiteral("10000000000");
+        int scheduleMode = 0;
+        int fromHour = 22;
+        int toHour = 7;
+    };
+    MiningPlan m_plan;
+    QTimer* m_planTimer = nullptr;
+    // The node's status lags a request, so requests are spaced out; a change the
+    // user makes resets both.
+    QElapsedTimer m_planSinceRequest;
+    QElapsedTimer m_planSinceArm;
+    // Set by aboutToUnload(): from then on the plan neither reports nor acts.
+    bool m_planHalted = false;
+    void loadMiningPlan();
+    void saveMiningPlan() const;
+    QString miningPlanPhase(QString* goalLepta) const;
+    void evaluateMiningPlan();
 
     static const QString BLOCKCHAIN_MODULE_NAME;
     // TODO(logos-co/logos-liblogos#219): only reached for the PID behind the

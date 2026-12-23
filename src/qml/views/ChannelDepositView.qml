@@ -197,6 +197,11 @@ ColumnLayout {
 
         function canAdvance() { return stepValid(step) }
 
+        // The max fee field's tokens as lepta; "" while it isn't an amount.
+        function maxFeeLepta() {
+            return Units.toLepta(Units.normalizeInput(maxFeeField.text))
+        }
+
         function stepValid(n) {
             switch (n) {
             case 0:
@@ -205,7 +210,7 @@ ColumnLayout {
                 return channelIdField.textInput.acceptableInput
                     && d.changeKey.trim().length > 0
                     && fundingKeyList().length > 0
-                    && maxFeeField.text.trim().length > 0
+                    && d.maxFeeLepta().length > 0
                     && metadataIsValid()
                     && tipIsValid()
             default:
@@ -279,8 +284,7 @@ ColumnLayout {
                 { k: qsTr("Total amount"), v: Units.format(noteSelector.selectedTotal) },
                 { k: qsTr("Change public key"), v: d.changeKey.trim() },
                 { k: qsTr("Funding public keys"), v: fundingKeyList().join("\n") },
-                { k: qsTr("Max tx fee"), v: maxFeeField.text.trim().length > 0
-                                            ? maxFeeField.text.trim() + " " + Units.SYMBOL : "" },
+                { k: qsTr("Max tx fee"), v: Units.format(d.maxFeeLepta()) },
                 { k: qsTr("Metadata (base58)"), v: metadataField.text.trim() || qsTr("(none)") },
                 { k: qsTr("Optional tip hex"), v: tipField.text.trim() || qsTr("(current tip)") }
             ]
@@ -291,14 +295,6 @@ ColumnLayout {
         id: picker
         Layout.fillWidth: true
         model: root.accountRows
-        implicitHeight: 40
-        background: Rectangle {
-            radius: Theme.spacing.radiusSmall
-            color: Theme.palette.backgroundSecondary
-            border.width: 1
-            border.color: picker.activeFocus ? Theme.palette.overlayOrange
-                                             : Theme.palette.backgroundElevated
-        }
         delegate: LogosItemDelegate {
             required property var modelData
             required property int index
@@ -551,11 +547,18 @@ ColumnLayout {
                 }
                 LogosTextField {
                     id: maxFeeField
+                    objectName: "depositMaxFeeField"
                     Layout.fillWidth: true
                     placeholderText: qsTr("Maximum transaction fee (%1)").arg(Units.SYMBOL)
-                    validator: RegularExpressionValidator {
-                        regularExpression: Units.inputRegExp(Qt.locale())
-                    }
+                }
+                LogosText {
+                    objectName: "depositMaxFeeError"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: Units.inputError(maxFeeField.text)
+                    color: Theme.palette.error
+                    font.pixelSize: Theme.typography.secondaryText
+                    wrapMode: Text.WordWrap
                 }
 
                 LogosText {
@@ -713,6 +716,7 @@ ColumnLayout {
 
         // Steps 0 & 1: Next
         LogosButton {
+            objectName: "depositNextButton"
             text: qsTr("Next")
             visible: d.step < 2
             enabled: d.canAdvance()

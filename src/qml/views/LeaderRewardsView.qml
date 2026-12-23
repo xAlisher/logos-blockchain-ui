@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 import Logos.Theme
 import Logos.Controls
+import Logos.Layouts
 
 import "../controls"
 import "../Units.js" as Units
@@ -155,27 +156,36 @@ ColumnLayout {
     }
 
     // ---- Header ----
-    RowLayout {
+    // The line beside the title goes under it when there is no room;
+    // Claim stays on the first line.
+    LogosItemLayout {
         Layout.fillWidth: true
-        spacing: Theme.spacing.medium
 
-        LogosText {
-            text: qsTr("Vouchers")
-            font.pixelSize: Theme.typography.subtitleText
-            font.weight: Theme.typography.weightMedium
+        Flow {
+            id: headerFlow
+            spacing: Theme.spacing.medium
+
+            LogosText {
+                id: headerTitle
+                text: qsTr("Vouchers")
+                font.pixelSize: Theme.typography.subtitleText
+                font.weight: Theme.typography.weightMedium
+            }
+
+            LogosText {
+                width: Math.min(implicitWidth, headerFlow.width)
+                height: Math.max(implicitHeight, headerTitle.height)
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("Claimed manually — one claim redeems one voucher.")
+                color: Theme.palette.textTertiary
+                font.pixelSize: Theme.typography.secondaryText
+                wrapMode: Text.Wrap
+            }
         }
 
-        LogosText {
-            text: qsTr("Claimed manually — one claim redeems one voucher.")
-            color: Theme.palette.textTertiary
-            font.pixelSize: Theme.typography.secondaryText
-        }
-
-        Item { Layout.fillWidth: true }
-
-        LogosButton {
+        trailing: LogosButton {
             id: leaderClaimButton
-            Layout.preferredWidth: 140
+            Layout.preferredWidth: Theme.controls.buttonRow.minButtonWidth
             variant: LogosButton.Variant.Primary
             enabled: !root.claimBusy && !root.claimAwaitingBlock
             text: root.claimBusy ? qsTr("Claiming…") : qsTr("Claim")
@@ -285,6 +295,12 @@ ColumnLayout {
         font.pixelSize: Theme.typography.secondaryText
     }
 
+    // Takes the height the list would, so the page stays at the top.
+    Item {
+        Layout.fillHeight: true
+        visible: !claimsList.visible
+    }
+
     ListView {
         id: claimsList
         Layout.fillWidth: true
@@ -304,27 +320,24 @@ ColumnLayout {
     }
 
     // ---- Voucher detail, opened from the Ready to claim tile ----
-    // Parented to the overlay and centred there, the way LogosInfoButton does
-    // it: a Popup anchored inside this ColumnLayout would be clipped by it and
-    // would fight the layout for a size.
+    // Parented to the overlay, where it centres itself: a Popup anchored inside
+    // this ColumnLayout would be clipped by it and would fight the layout for a
+    // size. Not anchors.centerIn: a LogosDialog centred that way takes its
+    // content's whole height, past the window, and its body doesn't scroll.
     LogosDialog {
         id: voucherDialog
 
         readonly property Item hostOverlay: Overlay.overlay
         parent: hostOverlay
-        anchors.centerIn: parent
 
         title: d.hasVouchers
                ? qsTr("Ready to claim · %n voucher(s)", "", d.vouchers.length)
                : qsTr("Ready to claim")
         modal: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        width: hostOverlay ? Math.min(520, hostOverlay.width - 2 * Theme.spacing.xxlarge) : 520
-        readonly property real maxHeight:
-            hostOverlay ? hostOverlay.height - 2 * Theme.spacing.xxlarge : 600
-        height: Math.min(implicitHeight, maxHeight)
+        preferredWidth: 520
 
-        contentItem: ColumnLayout {
+        body: ColumnLayout {
             spacing: Theme.spacing.medium
 
             RowLayout {
@@ -346,11 +359,7 @@ ColumnLayout {
                     font.family: Theme.typography.mono
                     color: Theme.palette.textTertiary
                 }
-                LogosCopyButton {
-                    Layout.preferredHeight: 24
-                    Layout.preferredWidth: 24
-                    value: d.tip
-                }
+                LogosCopyButton { value: d.tip }
             }
 
             // The page's notice is behind this modal, so the result is
@@ -414,7 +423,7 @@ ColumnLayout {
                             LogosText {
                                 text: qsTr("Voucher %1").arg(index + 1)
                                 font.pixelSize: Theme.typography.secondaryText
-                                font.bold: true
+                                font.weight: Theme.typography.weightBold
                                 color: Theme.palette.textSecondary
                             }
                             Item { Layout.fillWidth: true }

@@ -16,6 +16,7 @@ import "views"
 
 Rectangle {
     id: root
+    objectName: "blockchainRoot"
 
     readonly property var backend: logos.module("blockchain_ui")
     // `ready` can't be a binding on logos.isViewModuleReady(): that's a
@@ -29,6 +30,194 @@ Rectangle {
     property bool everReady: false
     onReadyChanged: if (root.ready) root.everReady = true
 
+    // --- Bridge to LEZ ------------------------------------------------------------
+    // Which LEZ account a deposit goes to. Another app names the account (its deposit code),
+    // never the channel: a deposit only goes into this build's LEZ channel (lezChannelId). The
+    // backend asks for it and answers other apps through intents_module, and checks every
+    // account it is given (a request naming another channel or a malformed code is refused);
+    // this only shows what it got.
+    QtObject {
+        id: bridge
+
+        // {accountId, label, depositCode, source} or null; `source` is the asking app's name
+        // (blockchain.bridge), or "" when the person picked the app (lez.choose_deposit_account).
+        property var target: null
+        property string note: ""
+        property string channelCheck: ""
+        property string channelCheckDetail: ""
+        // The lez.choose_deposit_account outcome last shown (backend.lezAccountAsk.n), the
+        // backend that counted it (.instance), and whether this view was connected before.
+        property int askShown: 0
+        property string askInstance: ""
+        property bool connectedBefore: false
+
+        readonly property string channel: root.backend ? String(root.backend.lezChannelId).toLowerCase() : ""
+
+        // Why an account an app gave was refused, in words; `source` as in target.
+        function refusalText(why, source) {
+            const app = source.length > 0 ? source : qsTr("That app")
+            if (why === "unknown_channel")
+                return qsTr("%1 asked to deposit into a channel this version doesn't know. Nothing was filled in.").arg(app)
+            if (why === "bad_deposit_code")
+                return qsTr("%1 gave a code that isn't a LEZ deposit code. Nothing was filled in.").arg(app)
+            return qsTr("%1 didn't give a LEZ account.").arg(app)
+        }
+
+        function accept(account) {
+            bridge.note = ""
+            bridge.target = {
+                accountId: String(account.accountId || ""),
+                label: String(account.label || ""),
+                depositCode: String(account.depositCode || ""),
+                source: String(account.source || "")
+            }
+            bridge.checkChannel()
+        }
+
+        function refuse(message) {
+            bridge.target = null
+            bridge.note = message
+        }
+
+        function choose() {
+            bridge.note = ""
+            if (root.backend) root.backend.askLezDepositAccount()
+        }
+
+        // The ask's outcome the backend holds as the view is connected. One from before this view
+        // isn't shown; connected again, one that settled meanwhile is.
+        function showHeldAsk(ask) {
+            if (bridge.connectedBefore) {
+                bridge.showAsk(ask)
+                return
+            }
+            bridge.connectedBefore = true
+            bridge.askInstance = String(ask.instance || "")
+            bridge.askShown = Number(ask.n || 0) - (ask.state === "asking" ? 1 : 0)
+        }
+
+        // The ask's outcome, once per ask: `ask` is backend.lezAccountAsk.
+        function showAsk(ask) {
+            // A backend that came back counts its asks from 1 again: none of them was shown.
+            const instance = String(ask.instance || "")
+            if (instance !== bridge.askInstance) {
+                bridge.askInstance = instance
+                bridge.askShown = 0
+            }
+            const n = Number(ask.n || 0)
+            const state = String(ask.state || "")
+            if (n <= bridge.askShown || state === "" || state === "asking") return
+            bridge.askShown = n
+            if (state === "ok") {
+                bridge.accept(ask.target || ({}))
+            } else if (state === "refused") {
+                bridge.refuse(bridge.refusalText(String(ask.refused || ""), ""))
+            } else if (ask.error === "unavailable") {
+                bridge.note = qsTr("No installed app can give a LEZ account. Install the LEZ App from Package Manager, then try again.")
+            } else if (ask.error === "unreachable") {
+                bridge.note = qsTr("Couldn't ask the other apps: Basecamp didn't answer. Try again.")
+            } else if (ask.error !== "cancelled") {
+                bridge.note = qsTr("That app didn't return a LEZ account (%1).").arg(String(ask.error || ""))
+            }
+        }
+
+        // Is this build's channel on the network the node follows? Review waits for "ok".
+        function checkChannel() {
+            bridge.channelCheck = ""
+            bridge.channelCheckDetail = ""
+            if (!root.backend || bridge.channel.length === 0) {
+                bridge.channelCheck = "error"
+                bridge.channelCheckDetail = qsTr("this version has no LEZ channel")
+                return
+            }
+            bridge.channelCheck = "checking"
+            logos.watch(root.backend.getChannelState(bridge.channel),
+                function (result) {
+                    if (result.success && result.value && String(result.value) !== "null") {
+                        bridge.channelCheck = "ok"
+                    } else if (result.success) {
+                        bridge.channelCheck = "missing"
+                    } else {
+                        bridge.channelCheck = "error"
+                        bridge.channelCheckDetail = String(result.error || "")
+                    }
+                },
+                function (error) { bridge.channelCheck = "error"; bridge.channelCheckDetail = String(error) })
+        }
+
+        function start(fromKeyHex, amount, depositCode, toLabel) {
+            if (!root.backend) return
+            logos.watch(root.backend.bridgeToLez(fromKeyHex, amount, depositCode, toLabel),
+                function (result) {
+                    if (!result.success)
+                        bridge.note = String(result.error || qsTr("The bridge didn't start."))
+                },
+                function (error) { bridge.note = String(error) })
+        }
+    }
+
+    // blockchain.bridge: another app (the LEZ app) starts a bridge into one of its accounts. The
+    // backend answered it on arrival; this opens Wallet → Bridge with that account as the
+    // recipient, marked as named by that app, or says why nothing was filled in. The person
+    // picks the amount and confirms here: nothing is sent without the review.
+    function showBridgeHandOff() {
+        const handOff = root.backend ? root.backend.bridgeHandOff : null
+        if (!handOff || handOff.n === undefined) return
+        if (String(handOff.refused || "").length > 0)
+            bridge.refuse(bridge.refusalText(String(handOff.refused), String(handOff.source || "")))
+        else
+            bridge.accept(handOff)
+        walletView.showBridge()
+        for (let i = 0; i < sectionTabs.count; ++i) {
+            const tab = sectionTabs.itemAt(i)
+            if (tab && tab.objectName === "tabWallet") { sectionTabs.currentIndex = i; break }
+        }
+        root.backend.takeBridgeHandOff(handOff.n)
+    }
+
+    // blockchain.receive_address: another app (the LEZ app's LEZ → L1 bridge) asks for one of
+    // this wallet's accounts. The backend holds the request, one at a time (a newer one cancels
+    // the one waiting); the person picks the account in a dialog naming that app, and the backend
+    // answers {address, label}. The dialog follows the backend's request: it opens for a new one
+    // and closes once it is answered or gone.
+    function showReceiveAddress() {
+        const request = root.backend ? root.backend.receiveAddressRequest : null
+        const id = request ? String(request.request || "") : ""
+        // visible, not opened: opened is false while a sheet slides in.
+        if (id.length > 0) {
+            if (!receiveAddressDialog.visible || receiveAddressDialog.requestId !== id)
+                receiveAddressDialog.ask(id, String(request.requester || ""))
+        }
+        else if (receiveAddressDialog.visible)
+            receiveAddressDialog.dismiss()
+    }
+
+    ReceiveAddressDialog {
+        id: receiveAddressDialog
+        accountRows: root.backend ? root.backend.accountRows : []
+        onChosen: function (reqId, address) {
+            if (root.backend) root.backend.answerReceiveAddress(reqId, address)
+        }
+        onCancelled: function (reqId) { if (root.backend) root.backend.declineReceiveAddress(reqId) }
+    }
+
+    Connections {
+        target: root.backend
+        enabled: root.backend !== null
+        ignoreUnknownSignals: true
+        function onBridgeHandOffChanged() { if (root.ready) root.showBridgeHandOff() }
+        function onReceiveAddressRequestChanged() { if (root.ready) root.showReceiveAddress() }
+        function onLezAccountAskChanged() { if (root.ready) bridge.showAsk(root.backend.lezAccountAsk) }
+    }
+
+    // What the backend held before the view was connected: a hand-off and a request waiting
+    // are shown, and an ask's outcome as showHeldAsk says.
+    function showIntentsHeld() {
+        bridge.showHeldAsk(root.backend.lezAccountAsk || ({}))
+        root.showBridgeHandOff()
+        root.showReceiveAddress()
+    }
+
     Connections {
         target: logos
         function onViewModuleReadyChanged(moduleName, isReady) {
@@ -37,6 +226,7 @@ Rectangle {
                 if (root.ready) {
                     root.refreshPeerId()
                     _d.captureConfigBaseline()
+                    root.showIntentsHeld()
                 }
             }
         }
@@ -49,6 +239,7 @@ Rectangle {
         if (root.ready) {
             root.refreshPeerId()
             _d.captureConfigBaseline()
+            root.showIntentsHeld()
         }
         if (root.needsSetup)
             root.openSetup()
@@ -234,11 +425,8 @@ Rectangle {
             if (root.backend.status === BlockchainBackend.Stopped
                     || root.backend.status === BlockchainBackend.Error)
                 configUpgradeDialog.rearm()
-            if (root.backend.status === BlockchainBackend.Running) {
+            if (root.backend.status === BlockchainBackend.Running)
                 _d.captureConfigBaseline()
-                // A switch failure belongs to the run it happened in.
-                _d.autoClaimMessage = ""
-            }
         }
     }
 
@@ -380,6 +568,26 @@ Rectangle {
         }
     }
 
+    // Whether the node should be mining, from the user's wish and the plan (#116).
+    MiningController {
+        id: miningController
+        plan: root.backend ? root.backend.miningPlan : ({})
+        miningActive: opPage.miningActive
+        powStatusKnown: root.backend ? root.backend.powStatusKnown : false
+        claimTargets: root.backend ? root.backend.powClaimTargets : []
+        accounts: root.backend ? root.backend.accountRows : []
+        stakeLepta: root.backend ? root.backend.stakeTotal : ""
+        claimsModel: root.miningClaimsModel
+        timeInfoJson: monitor.timeInfoJson
+        onPlanChangeRequested: function(changes) {
+            if (!root.backend)
+                return
+            logos.watch(root.backend.changeMiningPlan(changes),
+                function (r) { if (!r.success) _d.miningError = _d.errorText(r.error) },
+                function (e) { _d.miningError = _d.errorText(e) })
+        }
+    }
+
     QtObject {
         id: _d
 
@@ -390,8 +598,6 @@ Rectangle {
         property bool claimBusy: false
         property bool claimSuccess: false
         property string claimMessage: ""
-        // The auto-claim switch's own failures; manual claim keeps claimMessage.
-        property string autoClaimMessage: ""
 
         // Whether the open wizard run is creating a second node rather than
         // configuring the current one.
@@ -426,26 +632,6 @@ Rectangle {
         // Page 0 is setup, page 1 is the node. Derived, never assigned — see
         // root.setupOpen for the two events that move it.
         readonly property int currentPage: root.setupOpen ? 0 : 1
-
-        // Runtime override on the node's own default — nothing is written to the
-        // config, so this is undone by a node restart rather than by editing the
-        // targets back in.
-        function setAutoClaim(enabled) {
-            if (!root.backend)
-                return
-            _d.autoClaimMessage = ""
-            logos.watch(
-                enabled ? root.backend.powStartAutoClaim() : root.backend.powStopAutoClaim(),
-                function(result) {
-                    if (!result.success) {
-                        _d.autoClaimMessage = enabled
-                            ? qsTr("Could not turn auto-claim on: %1").arg(_d.errorText(result.error))
-                            : qsTr("Could not turn auto-claim off: %1").arg(_d.errorText(result.error))
-                    }
-                },
-                function(error) { _d.autoClaimMessage = _d.errorText(error) }
-            )
-        }
 
         function saveAutoClaimTargets(targets) {
             if (!root.backend)
@@ -608,91 +794,100 @@ Rectangle {
             }
 
             // ---- Header: identity + mining and node controls ----
-            RowLayout {
+            // One line while the title and the buttons fit beside each other;
+            // otherwise the title (up to two lines) beside the mark, and the
+            // buttons sharing a row of their own under both.
+            GridLayout {
+                id: header
                 Layout.fillWidth: true
-                spacing: Theme.spacing.medium
+                columns: header.stacked ? 2 : 3
+                columnSpacing: Theme.spacing.medium
+                rowSpacing: Theme.spacing.medium
 
-                // The Logos mark, not a node glyph. The asset is a 48:66 lambda,
-                // so a 30x30 box renders it 22x30 — LogosIcon preserves aspect.
+                // From the buttons' own widths: their layout widths change with it.
+                readonly property bool stacked: header.width < headerMark.Layout.preferredWidth
+                    + headerTitle.implicitWidth + 2 * header.columnSpacing
+                    + fundMiningButton.implicitWidth + headerButtons.spacing
+                    + nodeRunButton.implicitWidth
+
+                // The Logos mark, not a node glyph. The asset is a 48:66 lambda;
+                // LogosIcon preserves aspect.
                 LogosIcon {
+                    id: headerMark
+                    Layout.preferredWidth: Theme.size.controlSmall
+                    Layout.preferredHeight: Theme.size.controlSmall
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.preferredWidth: 30
-                    Layout.preferredHeight: 30
                     source: Qt.resolvedUrl("icons/logos.svg")
                     color: Theme.palette.text
                 }
 
                 LogosText {
+                    id: headerTitle
+                    Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
                     text: qsTr("Blockchain Node")
                     color: Theme.palette.text
-                    // 28 sits between panelTitleText (24) and titleText (30);
-                    // no token matches, and the design measures at 28.
-                    font.pixelSize: 28
+                    font.pixelSize: Theme.typography.titleText
                     font.weight: Theme.typography.weightBold
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
                 }
 
-                Item { Layout.fillWidth: true }
+                RowLayout {
+                    id: headerButtons
+                    Layout.columnSpan: header.stacked ? 2 : 1
+                    Layout.fillWidth: header.stacked
+                    spacing: Theme.spacing.medium
 
-                // Mining pays PoW rewards into the leader's funding key, which
-                // is what PoS stakes from — so this is how a fresh node funds
-                // itself. Secondary next to the node control: starting the node
-                // is still the primary action on this header.
-                LogosButton {
-                    id: fundMiningButton
-                    objectName: "fundMiningButton"
-                    text: opPage.miningActive ? qsTr("Stop Mining") : qsTr("Fund")
-                    // Mining against a chain we haven't caught up with burns CPU
-                    // for nothing: a ticket is anchored to a recent block hash
-                    // and expires outside the acceptance window. Stopping stays
-                    // available either way — a node that falls behind while
-                    // mining must not trap the user with the CPU still pinned.
-                    enabled: opPage.nodeRunning && (opPage.miningActive || monitor.synced)
-                    // The one thing the button cannot say for itself. The
-                    // prototype assumed mining stopped at a funding target; this
-                    // build has no target and does not stop. What that costs is
-                    // spelled out on the Mining tab rather than crammed in here.
-                    LogosToolTip {
-                        text: qsTr("Mining runs until you stop it")
-                        placement: LogosToolTip.Placement.Bottom
-                        visible: fundMiningButton.hovered
-                    }
-                    onClicked: {
-                        if (!root.backend)
-                            return
-                        _d.miningError = ""
-                        logos.watch(
-                            opPage.miningActive ? root.backend.powStopMining()
-                                          : root.backend.powStartMining(),
-                            function(result) {
-                                if (!result.success)
-                                    _d.miningError = _d.errorText(result.error)
-                            },
-                            function(error) { _d.miningError = _d.errorText(error) }
-                        )
-                    }
-                }
-
-                LogosButton {
-                    objectName: "nodeRunButton"
-                    variant: LogosButton.Variant.Primary
-                    text: opPage.stopping
-                          ? (opPage.stoppingSeconds > 0
-                             ? qsTr("Stopping… %1s").arg(opPage.stoppingSeconds)
-                             : qsTr("Stopping…"))
-                          : opPage.canStop ? qsTr("Stop Node")
-                          : qsTr("Start Node")
-                    enabled: !opPage.stopping && (opPage.canStop || opPage.canStart)
-                    onClicked: {
-                        if (!root.backend)
-                            return
-                        if (opPage.canStop) {
-                            root.backend.stopBlockchain()
-                            return
+                    // Mining pays PoW rewards into the leader's funding key, which
+                    // is what PoS stakes from — so this is how a fresh node funds
+                    // itself. Secondary next to the node control: starting the node
+                    // is still the primary action on this header.
+                    // Start/stop is the user's wish; MiningController turns it into
+                    // mining at the right times (catching up, schedule, goal).
+                    LogosButton {
+                        id: fundMiningButton
+                        objectName: "fundMiningButton"
+                        Layout.fillWidth: header.stacked
+                        Layout.preferredWidth: header.stacked ? 1 : -1
+                        text: miningController.buttonText
+                        enabled: opPage.nodeRunning || miningController.wanted
+                        LogosToolTip {
+                            text: miningController.buttonTip
+                            placement: LogosToolTip.Placement.Bottom
+                            visible: fundMiningButton.hovered
                         }
-                        // A refused config is tried again too: the file may have
-                        // been fixed since, and if not the dialog comes back.
-                        root.backend.startBlockchain()
+                        onClicked: {
+                            _d.miningError = ""
+                            miningController.setWanted(!miningController.wanted)
+                        }
+                    }
+
+                    LogosButton {
+                        id: nodeRunButton
+                        objectName: "nodeRunButton"
+                        Layout.fillWidth: header.stacked
+                        Layout.preferredWidth: header.stacked ? 1 : -1
+                        variant: LogosButton.Variant.Primary
+                        text: opPage.stopping
+                              ? (opPage.stoppingSeconds > 0
+                                 ? qsTr("Stopping… %1s").arg(opPage.stoppingSeconds)
+                                 : qsTr("Stopping…"))
+                              : opPage.canStop ? qsTr("Stop Node")
+                              : qsTr("Start Node")
+                        enabled: !opPage.stopping && (opPage.canStop || opPage.canStart)
+                        onClicked: {
+                            if (!root.backend)
+                                return
+                            if (opPage.canStop) {
+                                root.backend.stopBlockchain()
+                                return
+                            }
+                            // A refused config is tried again too: the file may have
+                            // been fixed since, and if not the dialog comes back.
+                            root.backend.startBlockchain()
+                        }
                     }
                 }
             }
@@ -804,49 +999,57 @@ Rectangle {
                 }
 
                 // ---- Section 1: Rewards ----
-                LeaderRewardsView {
-                    id: leaderRewardsView
-                    nodeOffSeverity: root.nodeOffSeverity
-                    vouchersJson: root.claimableVouchersJson
-                    submittedCount: root.backend ? root.backend.earnedClaimsSubmitted : 0
-                    pendingCount: root.backend ? root.backend.earnedClaimsPending : 0
-                    claimsModel: root.claimsModel
-                    nodeOffReason: root.nodeOffReason
-                    timeInfoJson: monitor.timeInfoJson
+                // Scrolls on a short window; at least the window tall, so the
+                // history list fills what is left on a tall one.
+                LogosScrollView {
+                    id: rewardsScroll
 
-                    onClaimLeaderRewardsRequested: function() {
-                        if (!root.backend) {
-                            leaderRewardsView.setLeaderClaimError(qsTr("Backend not connected."))
-                            return
-                        }
-                        logos.watch(
-                            root.backend.claimLeaderRewards(),
-                            function(result) {
-                                if (result.success) {
-                                    leaderRewardsView.setLeaderClaimResult(result.value, true)
-                                } else {
-                                    leaderRewardsView.setLeaderClaimError(result.error)
-                                }
-                                root.refreshClaimableVouchers()
-                            },
-                            function(error) {
-                                leaderRewardsView.setLeaderClaimError(error)
+                    LeaderRewardsView {
+                        id: leaderRewardsView
+                        width: rewardsScroll.availableWidth
+                        height: Math.max(rewardsScroll.availableHeight, implicitHeight)
+                        nodeOffSeverity: root.nodeOffSeverity
+                        vouchersJson: root.claimableVouchersJson
+                        submittedCount: root.backend ? root.backend.earnedClaimsSubmitted : 0
+                        pendingCount: root.backend ? root.backend.earnedClaimsPending : 0
+                        claimsModel: root.claimsModel
+                        nodeOffReason: root.nodeOffReason
+                        timeInfoJson: monitor.timeInfoJson
+
+                        onClaimLeaderRewardsRequested: function() {
+                            if (!root.backend) {
+                                leaderRewardsView.setLeaderClaimError(qsTr("Backend not connected."))
+                                return
                             }
-                        )
-                    }
-                    onCopyToClipboard: (text) => {
-                        root.copyText(text)
-                    }
-                    onHistoryPendingOnlyChanged: function(pendingOnly) {
-                        if (root.backend)
-                            root.backend.setClaimHistoryFilter(pendingOnly ? 1 : 0)
-                    }
-                    // Section 2 is the Explorer — keep in step with the tab bar.
-                    onOpenInExplorerRequested: function(id) {
-                        if (!id || id.length === 0)
-                            return
-                        sectionTabs.currentIndex = 2
-                        explorerView.searchFor(id)
+                            logos.watch(
+                                root.backend.claimLeaderRewards(),
+                                function(result) {
+                                    if (result.success) {
+                                        leaderRewardsView.setLeaderClaimResult(result.value, true)
+                                    } else {
+                                        leaderRewardsView.setLeaderClaimError(result.error)
+                                    }
+                                    root.refreshClaimableVouchers()
+                                },
+                                function(error) {
+                                    leaderRewardsView.setLeaderClaimError(error)
+                                }
+                            )
+                        }
+                        onCopyToClipboard: (text) => {
+                            root.copyText(text)
+                        }
+                        onHistoryPendingOnlyChanged: function(pendingOnly) {
+                            if (root.backend)
+                                root.backend.setClaimHistoryFilter(pendingOnly ? 1 : 0)
+                        }
+                        // Section 2 is the Explorer — keep in step with the tab bar.
+                        onOpenInExplorerRequested: function(id) {
+                            if (!id || id.length === 0)
+                                return
+                            sectionTabs.currentIndex = 2
+                            explorerView.searchFor(id)
+                        }
                     }
                 }
 
@@ -904,6 +1107,7 @@ Rectangle {
                 // ---- Section 3: Wallet ----
                 WalletView {
                     id: walletView
+                    objectName: "walletView"
                     nodeOffSeverity: root.nodeOffSeverity
                     nodeOffReason: root.nodeOffReason
                     accountsModel: root.accountsModel
@@ -911,6 +1115,33 @@ Rectangle {
                     accountBalances: root.backend ? root.backend.accountBalances : ({})
                     nodeRunning: opPage.nodeRunning
                     lezChannelId: root.backend ? root.backend.lezChannelId : ""
+                    noteLimits: root.backend ? root.backend.noteLimits : ({})
+                    combineState: root.backend ? root.backend.combineState : ({})
+                    bridgeTarget: bridge.target
+                    bridgeTargetNote: bridge.note
+                    channelCheck: bridge.channelCheck
+                    channelCheckDetail: bridge.channelCheckDetail
+                    bridgeState: root.backend ? root.backend.bridgeState : ({})
+
+                    onNoteLimitWanted: function(addressHex) {
+                        if (root.backend) root.backend.watchNoteLimit(addressHex)
+                    }
+                    onCombineRequested: function(addressHex) {
+                        if (!root.backend) return
+                        logos.watch(root.backend.combineNotes(addressHex), function () {}, function () {})
+                    }
+                    onCombineUntilFitsRequested: function(addressHex, amountLepta) {
+                        if (!root.backend) return
+                        logos.watch(root.backend.combineUntilFits(addressHex, amountLepta), function () {}, function () {})
+                    }
+                    onCancelCombineRequested: {
+                        if (root.backend) root.backend.cancelCombine()
+                    }
+                    onChooseLezAccountRequested: bridge.choose()
+                    onChannelRecheckRequested: bridge.checkChannel()
+                    onBridgeRequested: function(fromKeyHex, amount, depositCode, toLabel) {
+                        bridge.start(fromKeyHex, amount, depositCode, toLabel)
+                    }
 
                     onRefreshAccountsRequested: if (root.backend) root.backend.refreshAccounts()
 
@@ -964,54 +1195,61 @@ Rectangle {
                 }
 
                 // ---- Section 4: Mining (PoW tickets and claiming) ----
-                MiningView {
-                    id: miningView
-                    nodeOffSeverity: root.nodeOffSeverity
-                    nodeRunning: opPage.nodeRunning
-                    submittedCount: root.backend ? root.backend.powClaimsSubmitted : 0
-                    pendingCount: root.backend ? root.backend.powClaimsPending : 0
-                    powRewardsLepta: root.backend ? root.backend.powRewardsLepta : ""
-                    claimsModel: root.miningClaimsModel
-                    nodeOffReason: root.nodeOffReason
-                    timeInfoJson: monitor.timeInfoJson
-                    accounts: root.backend ? root.backend.accountRows : []
+                // Scrolls on a short window; at least the window tall, so the
+                // history list fills what is left on a tall one.
+                LogosScrollView {
+                    id: miningScroll
 
-                    claimableTickets: root.backend ? root.backend.claimableTickets : 0
-                    soonestExpirySlots: root.backend ? root.backend.soonestExpirySlots : -1
-                    soonestExpiryCount: root.backend ? root.backend.soonestExpiryCount : 0
-                    claimableLoaded: root.backend ? root.backend.claimableLoaded : false
-                    claimableError: root.backend ? root.backend.claimableError : ""
+                    MiningView {
+                        id: miningView
+                        width: miningScroll.availableWidth
+                        height: Math.max(miningScroll.availableHeight, implicitHeight)
+                        nodeOffSeverity: root.nodeOffSeverity
+                        nodeRunning: opPage.nodeRunning
+                        submittedCount: root.backend ? root.backend.powClaimsSubmitted : 0
+                        pendingCount: root.backend ? root.backend.powClaimsPending : 0
+                        powRewardsLepta: root.backend ? root.backend.powRewardsLepta : ""
+                        claimsModel: root.miningClaimsModel
+                        nodeOffReason: root.nodeOffReason
+                        timeInfoJson: monitor.timeInfoJson
+                        accounts: root.backend ? root.backend.accountRows : []
+                        controller: miningController
+                        stakeNoteCount: root.backend ? root.backend.stakeNoteCount : 0
+                        stakeAddresses: root.backend ? root.backend.stakeAddresses : []
 
-                    miningActive: opPage.miningActive
-                    chainOnline: monitor.modeOnline
-                    powStatusKnown: root.backend ? root.backend.powStatusKnown : false
-                    powRewardsEnabled: root.backend ? root.backend.powRewardsEnabled : false
-                    autoClaimArmed: root.backend ? root.backend.autoClaimArmed : false
-                    autoClaimSelfDisarmed: root.backend ? root.backend.autoClaimSelfDisarmed : false
-                    autoClaimTick: root.backend ? root.backend.autoClaimTick : 0
-                    autoClaimTickUnit: root.backend ? root.backend.autoClaimTickUnit : ""
-                    claimTargets: root.backend ? root.backend.powClaimTargets : []
-                    accountBalances: root.backend ? root.backend.accountBalances : ({})
+                        claimableTickets: root.backend ? root.backend.claimableTickets : 0
+                        soonestExpirySlots: root.backend ? root.backend.soonestExpirySlots : -1
+                        soonestExpiryCount: root.backend ? root.backend.soonestExpiryCount : 0
+                        claimableLoaded: root.backend ? root.backend.claimableLoaded : false
+                        claimableError: root.backend ? root.backend.claimableError : ""
 
-                    claimBusy: _d.claimBusy
-                    claimSuccess: _d.claimSuccess
-                    claimMessage: _d.claimMessage
-                    autoClaimMessage: _d.autoClaimMessage
+                        miningActive: opPage.miningActive
+                        chainOnline: monitor.modeOnline
+                        powStatusKnown: root.backend ? root.backend.powStatusKnown : false
+                        powRewardsEnabled: root.backend ? root.backend.powRewardsEnabled : false
+                        autoClaimArmed: root.backend ? root.backend.autoClaimArmed : false
+                        autoClaimSelfDisarmed: root.backend ? root.backend.autoClaimSelfDisarmed : false
+                        claimTargets: root.backend ? root.backend.powClaimTargets : []
+                        accountBalances: root.backend ? root.backend.accountBalances : ({})
 
-                    onClaimRequested: function(addressHex) { _d.claimPowRewards(addressHex) }
-                    onAutoClaimTargetsSaveRequested: function(targets) {
-                        _d.saveAutoClaimTargets(targets)
-                    }
-                    onAutoClaimToggled: function(enabled) { _d.setAutoClaim(enabled) }
-                    onHistoryPendingOnlyChanged: function(pendingOnly) {
-                        if (root.backend)
-                            root.backend.setMiningHistoryFilter(pendingOnly ? 1 : 0)
-                    }
-                    onOpenInExplorerRequested: function(id) {
-                        if (!id || id.length === 0)
-                            return
-                        sectionTabs.currentIndex = 2
-                        explorerView.searchFor(id)
+                        claimBusy: _d.claimBusy
+                        claimSuccess: _d.claimSuccess
+                        claimMessage: _d.claimMessage
+
+                        onClaimRequested: function(addressHex) { _d.claimPowRewards(addressHex) }
+                        onAutoClaimTargetsSaveRequested: function(targets) {
+                            _d.saveAutoClaimTargets(targets)
+                        }
+                        onHistoryPendingOnlyChanged: function(pendingOnly) {
+                            if (root.backend)
+                                root.backend.setMiningHistoryFilter(pendingOnly ? 1 : 0)
+                        }
+                        onOpenInExplorerRequested: function(id) {
+                            if (!id || id.length === 0)
+                                return
+                            sectionTabs.currentIndex = 2
+                            explorerView.searchFor(id)
+                        }
                     }
                 }
 
@@ -1091,10 +1329,7 @@ Rectangle {
                     elide: Text.ElideRight
                 }
 
-                LogosCopyButton {
-                    value: opPage.chainId
-                    size: 16
-                }
+                LogosCopyButton { value: opPage.chainId }
 
                 Item { Layout.fillWidth: true }
             }

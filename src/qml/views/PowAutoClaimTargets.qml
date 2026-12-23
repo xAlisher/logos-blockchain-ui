@@ -56,7 +56,7 @@ ColumnLayout {
     function reset() {
         d.pendingAccount = ""
         noCapSwitch.checked = false
-        thresholdField.text = Units.formatPlain(root.defaultThreshold)
+        thresholdField.text = Units.formatInput(root.defaultThreshold)
         d.seed()
     }
 
@@ -78,6 +78,8 @@ ColumnLayout {
         property string pendingAccount: ""
 
         readonly property int accountColumnWidth: 260
+        // Below this the rows stack: the account, then what goes with it.
+        readonly property bool narrow: root.width < accountColumnWidth + 340
 
         // `initialTargets` is bound from the parent, so its change signal fires
         // DURING creation — before the ListModel below is built — and seeding
@@ -158,7 +160,7 @@ ColumnLayout {
                 threshold: capped ? d.typedThreshold : d.noCapThreshold
             })
             d.pendingAccount = ""
-            thresholdField.text = Units.formatPlain(root.defaultThreshold)
+            thresholdField.text = Units.formatInput(root.defaultThreshold)
         }
     }
 
@@ -193,14 +195,18 @@ ColumnLayout {
         wrapMode: Text.WordWrap
     }
 
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: Theme.spacing.small
+        columns: d.narrow ? 2 : 5
+        columnSpacing: Theme.spacing.small
+        rowSpacing: Theme.spacing.small
 
         AccountComboBox {
             id: accountCombo
             objectName: root.handlePrefix + "AccountCombo"
-            Layout.preferredWidth: d.accountColumnWidth
+            Layout.columnSpan: d.narrow ? 2 : 1
+            Layout.fillWidth: d.narrow
+            Layout.preferredWidth: d.narrow ? -1 : d.accountColumnWidth
             placeholderText: qsTr("Account…")
             model: root.accounts
             address: d.pendingAccount
@@ -224,11 +230,8 @@ ColumnLayout {
             objectName: root.handlePrefix + "ThresholdField"
             Layout.fillWidth: true
             visible: !noCapSwitch.checked
-            text: Units.formatPlain(root.defaultThreshold)
+            text: Units.formatInput(root.defaultThreshold)
             placeholderText: qsTr("Target balance (%1)").arg(Units.SYMBOL)
-            validator: RegularExpressionValidator {
-                regularExpression: Units.inputRegExp(Qt.locale())
-            }
         }
 
         Item {
@@ -245,6 +248,17 @@ ColumnLayout {
                      && !d.alreadyAdded(d.pendingAccount)
             onClicked: d.addTarget()
         }
+    }
+
+    LogosText {
+        id: thresholdError
+        objectName: root.handlePrefix + "ThresholdError"
+        Layout.fillWidth: true
+        visible: thresholdField.visible && text.length > 0
+        text: Units.inputError(thresholdField.text)
+        color: Theme.palette.error
+        font.pixelSize: Theme.typography.secondaryText
+        wrapMode: Text.WordWrap
     }
 
     Repeater {
@@ -264,13 +278,17 @@ ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.spacing.tiny
 
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: Theme.spacing.small
+                columns: d.narrow ? 2 : 4
+                columnSpacing: Theme.spacing.small
+                rowSpacing: Theme.spacing.tiny
 
                 RowLayout {
-                    Layout.preferredWidth: d.accountColumnWidth
-                    Layout.maximumWidth: d.accountColumnWidth
+                    Layout.columnSpan: d.narrow ? 2 : 1
+                    Layout.fillWidth: d.narrow
+                    Layout.preferredWidth: d.narrow ? -1 : d.accountColumnWidth
+                    Layout.maximumWidth: d.narrow ? -1 : d.accountColumnWidth
                     spacing: Theme.spacing.small
 
                     LogosText {
@@ -293,12 +311,16 @@ ColumnLayout {
                 }
 
                 LogosText {
+                    Layout.fillWidth: d.narrow
                     text: d.thresholdLabel(targetRow.threshold)
                     color: Theme.palette.textSecondary
                     font.pixelSize: Theme.typography.secondaryText
                 }
 
-                Item { Layout.fillWidth: true }
+                Item {
+                    Layout.fillWidth: true
+                    visible: !d.narrow
+                }
 
                 LogosButton {
                     text: qsTr("Remove")

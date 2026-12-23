@@ -1,6 +1,7 @@
 #include "BlockchainBackend.h"
 #include "logos_api.h"
 #include "logos_api_client.h"
+#include "logos_sdk.h"
 // logos_api_client.h only forward-declares LogosObject, and the probe below has
 // to destroy one. Deleting through the forward declaration compiles (with a
 // warning) and silently skips the destructor, leaking the replica it wraps.
@@ -31,11 +32,17 @@
 #include <QSignalBlocker>
 #include <QStorageInfo>
 #include <QThread>
+#include <QTime>
 #include <QTimer>
+#include "CombinePlan.h"
+#include "LezTarget.h"
 #include <QUrl>
 #include <QVariant>
 
 #include <algorithm>
+#include <cmath>
+#include <utility>
+#include <functional>
 #include <limits>
 
 const QString BlockchainBackend::BLOCKCHAIN_MODULE_NAME =
@@ -147,6 +154,48 @@ static std::unique_ptr<QSettings> appSettings()
     return std::make_unique<QSettings>(QDir(dir).filePath(QStringLiteral("settings.ini")),
                                        QSettings::IniFormat);
 }
+
+// Mining plan (#116).
+namespace {
+
+// The network's total stake, until the node reports the live figure
+// (logos-blockchain#4328): testnet's genesis stake, about 25,200 tokens. Kept in
+// step with networkStakeLepta in qml/views/powDefaults.js.
+constexpr quint64 kNetworkStakeLepta = 25200ULL * 1000000000ULL;
+// Spacing between the plan's own requests: the node's status lags them.
+constexpr qint64 kPlanRequestGapMs = 20000;
+constexpr qint64 kPlanArmGapMs = 30000;
+constexpr int kPlanTickMs = 30000;
+
+QString planKey(const char* name)
+{
+    return QStringLiteral("miningPlan/") + QLatin1String(name);
+}
+
+// A whole number held by a QVariant, whatever numeric type it crossed the
+// boundary as (QML numbers arrive as double).
+bool wholeNumber(const QVariant& v, int* out)
+{
+    bool ok = false;
+    const double d = v.toDouble(&ok);
+    if (!ok || !v.canConvert<double>() || v.typeId() == QMetaType::QString
+        || v.typeId() == QMetaType::Bool || d != static_cast<double>(static_cast<int>(d)))
+        return false;
+    *out = static_cast<int>(d);
+    return true;
+}
+
+bool inHours(int fromHour, int toHour, const QTime& now)
+{
+    if (fromHour == toHour)
+        return true;
+    const int minutes = now.hour() * 60 + now.minute();
+    const int from = fromHour * 60;
+    const int to = toHour * 60;
+    return from < to ? (minutes >= from && minutes < to) : (minutes >= from || minutes < to);
+}
+
+} // namespace
 
 namespace {
 
@@ -894,52 +943,85 @@ static QVariantMap toVariantMap(const LogosResult& result)
 
 } // namespace result
 
-// Decode a base58 (Bitcoin alphabet) string to raw bytes. On an invalid
-// character *ok is set to false and an empty array is returned.
-static QByteArray decodeBase58(const QString& input, bool* ok)
-{
-    static const QByteArray kAlphabet =
-        "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+namespace {
 
-    const QByteArray s = input.trimmed().toLatin1();
-    QByteArray bytes; // little-endian while building, reversed at the end
-    bytes.append('\0');
+const QString kIntentsModule = QStringLiteral("intents_module");
 
-    for (const char c : s) {
-        const int value = kAlphabet.indexOf(c);
-        if (value < 0) {
-            if (ok) *ok = false;
-            return {};
-        }
-        int carry = value;
-        for (int j = 0; j < bytes.size(); ++j) {
-            carry += static_cast<unsigned char>(bytes[j]) * 58;
-            bytes[j] = static_cast<char>(carry & 0xff);
-            carry >>= 8;
-        }
-        while (carry > 0) {
-            bytes.append(static_cast<char>(carry & 0xff));
-            carry >>= 8;
-        }
+// intents_module through modules().bind_intents(): each reply comes back on the event loop of
+// BlockchainIntents' thread, off the IPC read stack, and never after BlockchainIntents is gone.
+class ModuleIntentsPort : public IntentsPort {
+public:
+    explicit ModuleIntentsPort(BlockchainBackend* backend) : m_backend(backend) {}
+    void setReceiver(QObject* receiver) { m_receiver = receiver; }
+
+    bool ready() const override { return m_backend->isContextReady(); }
+    void request(const QString& intent, const QString& paramsJson, int timeoutMs, Done done) override
+    {
+        m_backend->modules().bind_intents(kIntentsModule).requestAsyncResult(
+            intent, paramsJson, back(std::move(done)), Timeout(timeoutMs));
+    }
+    void result(const QString& handle, const QString& receipt, int timeoutMs, Done done) override
+    {
+        m_backend->modules().bind_intents(kIntentsModule).resultAsyncResult(
+            handle, receipt, back(std::move(done)), Timeout(timeoutMs));
+    }
+    void cancel(const QString& handle, const QString& receipt, int timeoutMs, Done done) override
+    {
+        m_backend->modules().bind_intents(kIntentsModule).cancelAsyncResult(
+            handle, receipt, back(std::move(done)), Timeout(timeoutMs));
+    }
+    void respond(const QString& dispatch, bool ok, const QString& dataJson, const QString& error,
+                 int timeoutMs, Done done) override
+    {
+        m_backend->modules().bind_intents(kIntentsModule).respondAsyncResult(
+            dispatch, ok, dataJson, error, back(std::move(done)), Timeout(timeoutMs));
     }
 
-    // Each leading '1' maps to a leading zero byte.
-    for (int i = 0; i < s.size() && s[i] == '1'; ++i)
-        bytes.append('\0');
+private:
+    std::function<void(logos::AsyncResult<QString>)> back(Done done) const
+    {
+        QPointer<QObject> receiver = m_receiver;
+        return [receiver, done = std::move(done)](logos::AsyncResult<QString> reply) {
+            const bool answered = reply.ok() && !reply.value.isEmpty();
+            const QString value = reply.value;
+            if (receiver)
+                QTimer::singleShot(0, receiver.data(), [done, answered, value] { done(answered, value); });
+        };
+    }
 
-    std::reverse(bytes.begin(), bytes.end());
-    if (ok) *ok = true;
-    return bytes;
-}
+    BlockchainBackend* m_backend;
+    QObject* m_receiver = nullptr;
+};
 
-BlockchainBackend::BlockchainBackend(LogosAPI* logosAPI, QObject* parent)
+} // namespace
+
+BlockchainBackend::BlockchainBackend(QObject* parent)
     : BlockchainBackendSimpleSource(parent)
-    , m_logosAPI(logosAPI)
     , m_accountsModel(new AccountsModel(this))
     , m_blockModel(new BlockModel(this))
     , m_claimsModel(new ClaimsModel(ClaimLedger::Kind::Staking, this))
     , m_miningClaimsModel(new ClaimsModel(ClaimLedger::Kind::Mining, this))
 {
+    auto port = std::make_unique<ModuleIntentsPort>(this);
+    m_intents = new BlockchainIntents(port.get(), this);
+    port->setReceiver(m_intents);
+    m_intentsPort = std::move(port);
+    connect(m_intents, &BlockchainIntents::receiveAddressRequestChanged, this,
+            [this] { setReceiveAddressRequest(m_intents->receiveAddressRequest()); });
+    connect(m_intents, &BlockchainIntents::bridgeHandOffChanged, this,
+            [this] { setBridgeHandOff(m_intents->bridgeHandOff()); });
+    connect(m_intents, &BlockchainIntents::lezAccountAskChanged, this,
+            [this] { setLezAccountAsk(m_intents->lezAccountAsk()); });
+    connect(m_intents, &BlockchainIntents::unloadFinished, this, [this] {
+        if (!m_unloadReturning)
+            unloadFinished();
+    });
+    // What a hand-off and a pick are checked against.
+    connect(this, &BlockchainBackendSimpleSource::lezChannelIdChanged, this,
+            [this] { m_intents->setLezChannel(lezChannelId()); });
+    connect(this, &BlockchainBackendSimpleSource::accountRowsChanged, this,
+            [this] { m_intents->setAccounts(accountRows()); });
+
     setStatus(NotStarted);
     // Nothing has contradicted it yet; only a failed probe may say otherwise.
     setNodeModuleReachable(true);
@@ -1184,9 +1266,36 @@ BlockchainBackend::BlockchainBackend(LogosAPI* logosAPI, QObject* parent)
 
     // The block model parses every incoming block already, so it reports the
     // claims it sees rather than making us walk the same payload twice.
+}
 
+void BlockchainBackend::onContextReady()
+{
+    // Before anything reads it: the startup work below includes publishing
+    // the bootstrap peers this carries.
+    setModuleContext(QString::fromStdString(modulePath()));
+
+    // A request of this app's settled: its result is read off the event's stack.
+    modules().bind_intents(kIntentsModule).onSettled([this](const QString& handle) {
+        QTimer::singleShot(0, m_intents, [this, handle] { m_intents->settled(handle); });
+    });
+    // Armed, the first time or again (intents_module started over), lost or abandoned (gone for
+    // good). A delivery taken before a restart has no asker left, so it is noted here, on the
+    // event's own thread.
+    modules().bind_intents(kIntentsModule).onSubscriptionStatus(
+        [this](logos::SubStatus status, std::uint64_t generation) {
+            using S = BlockchainIntents::Subscription;
+            if (status == logos::SubStatus::Armed)
+                m_intents->subscriptionChanged(S::Armed, generation);
+            else if (status == logos::SubStatus::Lost)
+                m_intents->subscriptionChanged(S::Lost, generation);
+            else if (status == logos::SubStatus::Abandoned)
+                m_intents->subscriptionChanged(S::Abandoned, generation);
+        });
+
+    // The module's own LogosAPI, so the one client per dependency it caches.
+    m_logosAPI = modules().api;
     if (!m_logosAPI) {
-        qWarning() << "BlockchainBackend: constructed without LogosAPI";
+        qWarning() << "BlockchainBackend: no LogosAPI in the module context";
         return;
     }
 
@@ -1223,6 +1332,22 @@ BlockchainBackend::BlockchainBackend(LogosAPI* logosAPI, QObject* parent)
     connect(this, &BlockchainBackendSimpleSource::claimablePollActiveChanged, this,
             syncClaimablePolling);
     connect(this, &BlockchainBackendSimpleSource::miningActiveChanged, this, syncClaimablePolling);
+    // The mining plan follows the node while this backend runs, whether or not
+    // anyone has the app open. The tick catches the hours turning over.
+    loadMiningPlan();
+    m_planTimer = new QTimer(this);
+    m_planTimer->setInterval(kPlanTickMs);
+    connect(m_planTimer, &QTimer::timeout, this, &BlockchainBackend::evaluateMiningPlan);
+    m_planTimer->start();
+    connect(this, &BlockchainBackendSimpleSource::statusChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    connect(this, &BlockchainBackendSimpleSource::powStatusKnownChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    connect(this, &BlockchainBackendSimpleSource::miningActiveChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    connect(this, &BlockchainBackendSimpleSource::autoClaimArmedChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    connect(this, &BlockchainBackendSimpleSource::autoClaimSelfDisarmedChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    connect(this, &BlockchainBackendSimpleSource::powClaimTargetsChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    connect(this, &BlockchainBackendSimpleSource::stakeTotalChanged, this, &BlockchainBackend::evaluateMiningPlan);
+    evaluateMiningPlan();
+
     connect(this, &BlockchainBackendSimpleSource::miningRequestedChanged, this,
             &BlockchainBackend::publishPowState);
     connect(this, &BlockchainBackendSimpleSource::autoClaimRunningChanged, this,
@@ -1273,6 +1398,10 @@ BlockchainBackend::BlockchainBackend(LogosAPI* logosAPI, QObject* parent)
                     setBlockStreamEnded(true);
                     return;
                 }
+                // A node that was running before this backend loaded, when the
+                // check at load waits behind a busy module.
+                if (status() == NotStarted)
+                    adoptRunningNode();
                 // A module pushing blocks is alive, whatever the liveness probe
                 // makes of it. The probe can only ask the transport; this is the
                 // module itself doing work, so it outranks a missed probe and
@@ -1304,6 +1433,8 @@ BlockchainBackend::BlockchainBackend(LogosAPI* logosAPI, QObject* parent)
         setError(QStringLiteral("Failed to subscribe to events"));
     }
 
+    // Before the view offers Start: the node may already be running.
+    attachIfRunning();
 
     qDebug() << "BlockchainBackend: initialized";
 }
@@ -1619,9 +1750,7 @@ void BlockchainBackend::setModuleContext(const QString& modulePath)
     if (modulePath.isEmpty()) {
         qWarning() << "BlockchainBackend: no module path from the host, so"
                    << "metadata.json cannot be read: first-run Quick start and"
-                   << "the LEZ channel preset will both be hidden. Needs a"
-                   << "ui-host that calls initModuleContext"
-                   << "(logos-view-module-runtime).";
+                   << "the LEZ channel preset will both be hidden.";
         return;
     }
 
@@ -2720,11 +2849,14 @@ QVariantMap BlockchainBackend::getCryptarchiaInfo()
             // the poll is its own — but the clock has no reason to make a round trip
             // for a verdict already in hand here.
             applyOnlineReading(modeOnline);
+            const bool onlineMoved = m_chainOnline != modeOnline;
             m_chainOnline = modeOnline;
             m_powServiceUp = m_powServiceUp || modeOnline;
             // Before the seed, which is the guess this answer replaces.
             pollPowStatus();
             applyAutoClaimSeed(modeOnline);
+            if (onlineMoved)
+                evaluateMiningPlan();
             refreshNetwork();
             refreshChainId();
             // TODO(logos-co/logos-liblogos#219). Rides the status poll rather
@@ -2903,6 +3035,200 @@ QVariantMap BlockchainBackend::powStopAutoClaim()
         publishPowState();
     }
     return result::toVariantMap(r);
+}
+
+// ---- Mining plan (#116) ----
+
+void BlockchainBackend::loadMiningPlan()
+{
+    const auto s = appSettings();
+    MiningPlan p;
+    p.wanted = s->value(planKey("wanted"), p.wanted).toBool();
+    p.wantedKnown = s->value(planKey("wantedKnown"), p.wantedKnown).toBool();
+    p.goalMode = s->value(planKey("goalMode"), p.goalMode).toInt();
+    p.sharePercent = s->value(planKey("sharePercent"), p.sharePercent).toDouble();
+    p.goalBalanceLepta = s->value(planKey("goalBalanceLepta"), p.goalBalanceLepta).toString();
+    p.scheduleMode = s->value(planKey("scheduleMode"), p.scheduleMode).toInt();
+    p.fromHour = s->value(planKey("fromHour"), p.fromHour).toInt();
+    p.toHour = s->value(planKey("toHour"), p.toHour).toInt();
+    // A file edited by hand or by an older build falls back field by field.
+    const MiningPlan d;
+    if (p.goalMode < 0 || p.goalMode > 2) p.goalMode = d.goalMode;
+    if (!(p.sharePercent > 0.0 && p.sharePercent <= 100.0)) p.sharePercent = d.sharePercent;
+    bool ok = false;
+    p.goalBalanceLepta.toULongLong(&ok);
+    if (!ok) p.goalBalanceLepta = d.goalBalanceLepta;
+    if (p.scheduleMode < 0 || p.scheduleMode > 1) p.scheduleMode = d.scheduleMode;
+    if (p.fromHour < 0 || p.fromHour > 23) p.fromHour = d.fromHour;
+    if (p.toHour < 0 || p.toHour > 23) p.toHour = d.toHour;
+    m_plan = p;
+}
+
+void BlockchainBackend::saveMiningPlan() const
+{
+    const auto s = appSettings();
+    s->setValue(planKey("wanted"), m_plan.wanted);
+    s->setValue(planKey("wantedKnown"), m_plan.wantedKnown);
+    s->setValue(planKey("goalMode"), m_plan.goalMode);
+    s->setValue(planKey("sharePercent"), m_plan.sharePercent);
+    s->setValue(planKey("goalBalanceLepta"), m_plan.goalBalanceLepta);
+    s->setValue(planKey("scheduleMode"), m_plan.scheduleMode);
+    s->setValue(planKey("fromHour"), m_plan.fromHour);
+    s->setValue(planKey("toHour"), m_plan.toHour);
+}
+
+QVariantMap BlockchainBackend::changeMiningPlan(QVariantMap changes)
+{
+    // Checked on a copy, so a refused call changes nothing.
+    MiningPlan next = m_plan;
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+        const QString& key = it.key();
+        const QVariant& v = it.value();
+        int n = 0;
+        if (key == QLatin1String("wanted")) {
+            if (v.typeId() != QMetaType::Bool)
+                return result::toVariantMap(result::err(QStringLiteral("wanted must be true or false.")));
+            next.wanted = v.toBool();
+            next.wantedKnown = true;
+        } else if (key == QLatin1String("goalMode")) {
+            if (!wholeNumber(v, &n) || n < 0 || n > 2)
+                return result::toVariantMap(result::err(QStringLiteral("goalMode must be 0, 1 or 2.")));
+            next.goalMode = n;
+        } else if (key == QLatin1String("sharePercent")) {
+            bool ok = false;
+            const double share = v.toDouble(&ok);
+            if (v.typeId() == QMetaType::QString || v.typeId() == QMetaType::Bool || !ok
+                || !(share > 0.0 && share <= 100.0))
+                return result::toVariantMap(result::err(QStringLiteral("sharePercent must be above 0 and at most 100.")));
+            next.sharePercent = share;
+        } else if (key == QLatin1String("goalBalanceLepta")) {
+            const QString lepta = v.typeId() == QMetaType::QString ? v.toString() : QString();
+            static const QRegularExpression digits(QStringLiteral("^[0-9]{1,20}$"));
+            bool ok = false;
+            const quint64 value = lepta.toULongLong(&ok);
+            if (!digits.match(lepta).hasMatch() || !ok || value == 0)
+                return result::toVariantMap(result::err(QStringLiteral("goalBalanceLepta must be a positive whole number of lepta.")));
+            next.goalBalanceLepta = QString::number(value);
+        } else if (key == QLatin1String("scheduleMode")) {
+            if (!wholeNumber(v, &n) || n < 0 || n > 1)
+                return result::toVariantMap(result::err(QStringLiteral("scheduleMode must be 0 or 1.")));
+            next.scheduleMode = n;
+        } else if (key == QLatin1String("fromHour") || key == QLatin1String("toHour")) {
+            if (!wholeNumber(v, &n) || n < 0 || n > 23)
+                return result::toVariantMap(result::err(QStringLiteral("%1 must be an hour from 0 to 23.").arg(key)));
+            (key == QLatin1String("fromHour") ? next.fromHour : next.toHour) = n;
+        } else {
+            return result::toVariantMap(result::err(QStringLiteral("Unknown mining plan setting: %1.").arg(key)));
+        }
+    }
+    m_plan = next;
+    saveMiningPlan();
+    // A choice the user just made applies now.
+    m_planSinceRequest.invalidate();
+    m_planSinceArm.invalidate();
+    evaluateMiningPlan();
+    return result::toVariantMap(LogosResult{true, QVariant(true), QVariant()});
+}
+
+// What the plan decides right now. Only "mining" and the stopping phases are
+// verdicts; unknown, goalUnknown and nodeOff are not, and change nothing.
+QString BlockchainBackend::miningPlanPhase(QString* goalLepta) const
+{
+    quint64 goal = 0;
+    bool hasGoal = false;
+    if (m_plan.goalMode == 1) {
+        goal = static_cast<quint64>(
+            std::llround(static_cast<double>(kNetworkStakeLepta) * m_plan.sharePercent / 100.0));
+        hasGoal = true;
+    } else if (m_plan.goalMode == 2) {
+        bool ok = false;
+        goal = m_plan.goalBalanceLepta.toULongLong(&ok);
+        hasGoal = ok;
+    }
+    if (goalLepta)
+        *goalLepta = hasGoal ? QString::number(goal) : QString();
+
+    if (!m_plan.wanted)
+        return QStringLiteral("off");
+    if (status() != Running)
+        return QStringLiteral("nodeOff");
+    if (!powStatusKnown())
+        return QStringLiteral("unknown");
+    const QVariantList targets = powClaimTargets();
+    if (targets.isEmpty())
+        return QStringLiteral("noPayee");
+    bool keepsPaying = false;
+    for (const QVariant& t : targets)
+        keepsPaying = keepsPaying || t.toMap().value(QStringLiteral("noCap")).toBool();
+    if (!keepsPaying && (m_powEveryTargetReached || autoClaimSelfDisarmed()))
+        return QStringLiteral("capReached");
+    if (m_plan.goalMode == 2 && !hasGoal)
+        return QStringLiteral("goalUnknown");
+    if (hasGoal) {
+        bool ok = false;
+        const quint64 stake = stakeTotal().toULongLong(&ok);
+        if (!ok)
+            return QStringLiteral("goalUnknown");
+        if (stake >= goal)
+            return QStringLiteral("goalReached");
+    }
+    if (m_plan.scheduleMode == 1 && !inHours(m_plan.fromHour, m_plan.toHour, QTime::currentTime()))
+        return QStringLiteral("outsideHours");
+    if (!m_chainOnline)
+        return QStringLiteral("catchingUp");
+    return QStringLiteral("mining");
+}
+
+void BlockchainBackend::evaluateMiningPlan()
+{
+    if (m_planHalted)
+        return;
+    if (!m_plan.wantedKnown && status() == Running && powStatusKnown()) {
+        m_plan.wanted = miningActive();
+        m_plan.wantedKnown = true;
+        saveMiningPlan();
+    }
+
+    QString goalLepta;
+    const QString phase = miningPlanPhase(&goalLepta);
+    QVariantMap plan;
+    plan[QStringLiteral("wanted")] = m_plan.wanted;
+    plan[QStringLiteral("goalMode")] = m_plan.goalMode;
+    plan[QStringLiteral("sharePercent")] = m_plan.sharePercent;
+    plan[QStringLiteral("goalBalanceLepta")] = m_plan.goalBalanceLepta;
+    plan[QStringLiteral("scheduleMode")] = m_plan.scheduleMode;
+    plan[QStringLiteral("fromHour")] = m_plan.fromHour;
+    plan[QStringLiteral("toHour")] = m_plan.toHour;
+    plan[QStringLiteral("networkStakeLepta")] = QString::number(kNetworkStakeLepta);
+    plan[QStringLiteral("goalLepta")] = goalLepta;
+    plan[QStringLiteral("phase")] = phase;
+    if (plan != miningPlan())
+        setMiningPlan(plan);
+
+    // Fail closed: no verdict, no request. The plan never acts before the
+    // wanted-state is known either, or it would undo mining the user started.
+    if (!m_plan.wantedKnown || status() != Running || !powStatusKnown())
+        return;
+    if (phase == QLatin1String("unknown") || phase == QLatin1String("goalUnknown")
+        || phase == QLatin1String("nodeOff"))
+        return;
+
+    const bool shouldMine = phase == QLatin1String("mining");
+    // Claiming follows mining: tickets are only worth something once claimed.
+    if (shouldMine && !autoClaimArmed()
+        && (!m_planSinceArm.isValid() || m_planSinceArm.elapsed() > kPlanArmGapMs)) {
+        m_planSinceArm.start();
+        powStartAutoClaim();
+    }
+    if (shouldMine == miningActive())
+        return;
+    if (m_planSinceRequest.isValid() && m_planSinceRequest.elapsed() < kPlanRequestGapMs)
+        return;
+    m_planSinceRequest.start();
+    if (shouldMine)
+        powStartMining();
+    else
+        powStopMining();
 }
 
 // Claims are counted from blocks, because a claim transaction is the only place
@@ -3240,6 +3566,7 @@ void BlockchainBackend::publishAccountBalances()
         }
     }
     setAccountBalances(balances);
+    refreshWatchedNoteLimits();
 }
 
 // The ambient one. The PoW wizard is the only other caller and an operator with
@@ -3414,21 +3741,62 @@ void BlockchainBackend::startBlockchain()
 
             const LogosResult r = result::toLogosResult(reply);
             if (r.success) {
-                self->setNodeRecovering(false);
-                self->setConfigState(ConfigOk);
-                self->setStatus(Running);
-                QTimer::singleShot(500, self.data(), [self]() {
-                    if (!self)
-                        return;
-                    self->refreshAccounts();
-                    self->seedAutoClaimFromConfig();
-                });
+                self->nodeIsUp();
+            } else if (r.error.toString().contains(QStringLiteral("already running"),
+                                                   Qt::CaseInsensitive)) {
+                self->attachIfRunning(r.error.toString());
             } else {
                 self->setError(r.error.toString());
                 if (self->configState() != ConfigOk && self->configState() != ConfigUnknown) {
                     self->stopBlockchain();
                 }
             }
+        },
+        Timeout(kNodeCallTimeoutMs));
+}
+
+void BlockchainBackend::nodeIsUp()
+{
+    setNodeRecovering(false);
+    setConfigState(ConfigOk);
+    setStatus(Running);
+    QPointer<BlockchainBackend> self(this);
+    QTimer::singleShot(500, this, [self]() {
+        if (!self)
+            return;
+        self->refreshAccounts();
+        self->seedAutoClaimFromConfig();
+    });
+}
+
+void BlockchainBackend::adoptRunningNode()
+{
+    m_runStartedAt = QDateTime::currentDateTimeUtc();
+    m_lastNodeLogWrite = QFileInfo(newestNodeLogPath()).lastModified();
+    nodeIsUp();
+}
+
+// The module answers get_cryptarchia_info only while its node runs. `otherwise`
+// is the error to show when it doesn't.
+void BlockchainBackend::attachIfRunning(const QString& otherwise)
+{
+    if (!m_blockchainClient)
+        return;
+    QPointer<BlockchainBackend> self(this);
+    m_blockchainClient->invokeRemoteMethodAsync(
+        BLOCKCHAIN_MODULE_NAME, QStringLiteral("get_cryptarchia_info"), QVariantList{},
+        [self, otherwise](QVariant reply) {
+            if (!self)
+                return;
+            const LogosResult r = result::toLogosResult(reply);
+            // A Stop pressed meanwhile wins. A block can reach Running first,
+            // without nodeIsUp's follow-ups: configState tells.
+            const bool waiting = self->status() == NotStarted || self->status() == Starting
+                || (self->status() == Running && self->configState() != ConfigOk);
+            if (r.success && waiting)
+                self->adoptRunningNode();
+            else if (!otherwise.isEmpty() && self->status() == Starting)
+                self->setError(otherwise);
         },
         Timeout(kNodeCallTimeoutMs));
 }
@@ -3746,6 +4114,9 @@ QVariantMap BlockchainBackend::transferFunds(
         return result::toVariantMap(result::err(QStringLiteral("Module not initialized.")));
 
     // amountStr is canonical tokens from the view; the module takes lepta.
+    if (combiningFrom(normalizeHex(fromKeyHex)))
+        return result::toVariantMap(result::err(tr("This account is combining notes. Send once that ends.")));
+
     QString amountLepta;
     QString amountError;
     if (!leptaFromToken(amountStr, &amountLepta, &amountError))
@@ -3893,7 +4264,7 @@ QVariantMap BlockchainBackend::channelDepositWithNotes(
     QString metadataHex;
     if (!metadataBase58.trimmed().isEmpty()) {
         bool ok = false;
-        const QByteArray bytes = decodeBase58(metadataBase58, &ok);
+        const QByteArray bytes = lez::decodeBase58(metadataBase58, &ok);
         if (!ok)
             return result::toVariantMap(result::err(QStringLiteral("Invalid base58 metadata.")));
         metadataHex = QString::fromLatin1(bytes.toHex());
@@ -3916,6 +4287,456 @@ QVariantMap BlockchainBackend::channelDepositWithNotes(
         args)));
 }
 
+QVariantMap BlockchainBackend::getChannelState(QString channelIdHex)
+{
+    if (!m_blockchainClient)
+        return result::toVariantMap(result::err(QStringLiteral("Module not initialized.")));
+
+    // Typed client (generated from blockchain_module.lidl), so the name and arguments are
+    // checked at build time. The older calls still use invokeRemoteMethod; migrating them is
+    // a separate cleanup.
+    logos::CallError error;
+    const LogosResult r = modules().blockchain_module.get_channel_state(
+        channelIdHex.trimmed().toLower(), &error);
+    if (!error.ok())
+        return result::toVariantMap(result::err(describeCallError(error)));
+    return result::toVariantMap(r);
+}
+
+// --- Bridge to LEZ ----------------------------------------------------------------
+
+namespace {
+// Notes as wallet_get_notes returns them: {"notes":[{"id":…,"value":…}, …]}.
+QList<QPair<QString, quint64>> parseNotes(const QVariant& value)
+{
+    QList<QPair<QString, quint64>> notes;
+    const QJsonArray array =
+        QJsonDocument::fromJson(value.toString().toUtf8()).object().value(QStringLiteral("notes")).toArray();
+    for (const QJsonValue& v : array) {
+        const QJsonObject note = v.toObject();
+        const QJsonValue amount = note.value(QStringLiteral("value"));
+        const quint64 lepta = amount.isString() ? amount.toString().toULongLong()
+                                                : static_cast<quint64>(amount.toDouble());
+        notes.append({note.value(QStringLiteral("id")).toString(), lepta});
+    }
+    return notes;
+}
+} // namespace
+
+void BlockchainBackend::setBridgeStep(const QString& step, const QVariantMap& extra)
+{
+    QVariantMap state{
+        {QStringLiteral("active"), step != QLatin1String("done") && step != QLatin1String("failed")},
+        {QStringLiteral("step"), step},
+        {QStringLiteral("amountLepta"), m_bridgeJob.amountLepta},
+        {QStringLiteral("to"), m_bridgeJob.to},
+        {QStringLiteral("splitHash"), m_bridgeJob.splitHash},
+    };
+    for (auto it = extra.cbegin(); it != extra.cend(); ++it)
+        state.insert(it.key(), it.value());
+    setBridgeState(state);
+}
+
+void BlockchainBackend::bridgeFail(const QString& error)
+{
+    if (m_bridgeTimer)
+        m_bridgeTimer->stop();
+    setBridgeStep(QStringLiteral("failed"), {{QStringLiteral("error"), error}});
+}
+
+QVariantMap BlockchainBackend::bridgeToLez(QString fromKeyHex, QString amount,
+                                           QString depositCodeBase58, QString toLabel)
+{
+    if (!m_blockchainClient)
+        return result::toVariantMap(result::err(QStringLiteral("Module not initialized.")));
+    if (bridgeState().value(QStringLiteral("active")).toBool())
+        return result::toVariantMap(result::err(tr("A bridge is already running.")));
+    if (combiningFrom(normalizeHex(fromKeyHex)))
+        return result::toVariantMap(result::err(tr("This account is combining notes. Bridge once that ends.")));
+    // Only the channel this build ships with: another app never chooses where a deposit goes.
+    if (lezChannelId().isEmpty())
+        return result::toVariantMap(result::err(tr("This build has no LEZ channel to bridge into.")));
+
+    bool ok = false;
+    const QByteArray metadata = lez::decodeBase58(depositCodeBase58, &ok);
+    if (!ok || !lez::isDepositMetadata(metadata))
+        return result::toVariantMap(result::err(tr("Not a LEZ deposit code.")));
+
+    QString amountLepta;
+    QString amountError;
+    if (!leptaFromToken(amount, &amountLepta, &amountError))
+        return result::toVariantMap(result::err(amountError));
+
+    m_bridgeJob = BridgeJob{normalizeHex(fromKeyHex), amountLepta,
+                            QString::fromLatin1(metadata.toHex()), toLabel, QString(), 0};
+    if (!m_bridgeTimer) {
+        m_bridgeTimer = new QTimer(this);
+        m_bridgeTimer->setSingleShot(true);
+        m_bridgeTimer->setInterval(10000);
+        connect(m_bridgeTimer, &QTimer::timeout, this, [this] { bridgeFindExactNote(false); });
+    }
+    setBridgeStep(QStringLiteral("finding"));
+    // Answer the caller first; the run reports through bridgeState.
+    QTimer::singleShot(0, this, [this] { bridgeFindExactNote(true); });
+    return result::toVariantMap(LogosResult{true, QVariant(), QVariant()});
+}
+
+// Deposits a note worth exactly the amount. With none, makes one (first look) or keeps
+// waiting for the transfer that makes it to reach a block.
+void BlockchainBackend::bridgeFindExactNote(bool firstLook)
+{
+    if (!bridgeState().value(QStringLiteral("active")).toBool())
+        return;
+    QString error;
+    const auto notes = readNotes(m_bridgeJob.from, &error);
+    if (!notes) {
+        bridgeFail(error.isEmpty() ? tr("Couldn't read this account's notes.") : error);
+        return;
+    }
+    const quint64 amount = m_bridgeJob.amountLepta.toULongLong();
+    for (const auto& note : *notes) {
+        if (note.second == amount) {
+            bridgeDepositNote(note.first);
+            return;
+        }
+    }
+    if (firstLook) {
+        // A transfer to yourself that leaves a note of exactly the amount.
+        setBridgeStep(QStringLiteral("splitting"));
+        const LogosResult r = result::toLogosResult(m_blockchainClient->invokeRemoteMethod(
+            BLOCKCHAIN_MODULE_NAME, "wallet_transfer_funds", m_bridgeJob.from,
+            QStringList{m_bridgeJob.from}, m_bridgeJob.from, m_bridgeJob.amountLepta, QString()));
+        if (!r.success) {
+            bridgeFail(r.error.toString().isEmpty() ? tr("Couldn't prepare the exact amount.")
+                                                    : r.error.toString());
+            return;
+        }
+        m_bridgeJob.splitHash = r.value.toString();
+        setBridgeStep(QStringLiteral("waiting"));
+        m_bridgeTimer->start();
+    } else if (++m_bridgeJob.notePolls >= kMaxBlockPolls) {
+        bridgeFail(tr("The exact note didn't reach a block within 10 minutes (transfer %1). "
+                      "Nothing was deposited; try again later.").arg(m_bridgeJob.splitHash));
+    } else {
+        m_bridgeTimer->start();
+    }
+}
+
+void BlockchainBackend::bridgeDepositNote(const QString& noteId)
+{
+    setBridgeStep(QStringLiteral("depositing"));
+    // Whole notes: the amount-based deposit (channel_deposit) is never included by
+    // leaders (logos-blockchain#4337). Drop this workaround when that is fixed.
+    QVariantList args;
+    args << lezChannelId().toLower() << QStringList{noteId} << m_bridgeJob.metadataHex
+         << m_bridgeJob.from << QStringList{m_bridgeJob.from}
+         << QString::number(kFeeMarginLepta) << QString();
+    const LogosResult r = result::toLogosResult(m_blockchainClient->invokeRemoteMethod(
+        BLOCKCHAIN_MODULE_NAME, QStringLiteral("channel_deposit_with_notes"), args));
+    if (!r.success) {
+        bridgeFail(r.error.toString().isEmpty() ? tr("The deposit failed.") : r.error.toString());
+        return;
+    }
+    setBridgeStep(QStringLiteral("done"), {{QStringLiteral("hash"), r.value.toString()}});
+    refreshWatchedNoteLimits();
+}
+
+// --- Note limit ---------------------------------------------------------------------
+
+namespace {
+// The combine plan updateNoteLimit published in noteLimits[address].
+combine_plan::Plan publishedPlan(const QVariantMap& limit)
+{
+    combine_plan::Plan plan;
+    for (const QVariant& v : limit.value(QStringLiteral("limitsByRound")).toList())
+        plan.limits.push_back(v.toString().toULongLong());
+    plan.complete = limit.value(QStringLiteral("planComplete"), true).toBool(); // none: kCantFit
+    plan.ceiling = limit.value(QStringLiteral("ceilingLepta")).toString().toULongLong();
+    return plan;
+}
+} // namespace
+
+std::optional<QList<QPair<QString, quint64>>> BlockchainBackend::readNotes(
+    const QString& addressHex, QString* error)
+{
+    const QVariantMap r = getNotes(addressHex, QString());
+    if (!r.value(QStringLiteral("success")).toBool()) {
+        if (error)
+            *error = r.value(QStringLiteral("error")).toString();
+        return std::nullopt;
+    }
+    return parseNotes(r.value(QStringLiteral("value")));
+}
+
+bool BlockchainBackend::updateNoteLimit(const QString& addressHex)
+{
+    const auto notes = readNotes(addressHex);
+    if (!notes)
+        return false;
+    QList<quint64> values;
+    for (const auto& note : *notes)
+        values.append(note.second);
+    std::sort(values.begin(), values.end(), std::greater<quint64>());
+    quint64 top = 0;
+    for (int i = 0; i < std::min<qsizetype>(values.size(), kMaxTransferInputs); ++i)
+        top += values.at(i);
+    const quint64 maxOneTx = top > kFeeMarginLepta ? top - kFeeMarginLepta : 0;
+
+    // The limit now and after each further combine round, simulated on these notes.
+    const combine_plan::Plan plan = combine_plan::limitsByRound(
+        std::vector<std::uint64_t>(values.cbegin(), values.cend()), kFeeMarginLepta,
+        kExpectedFeeLepta, kMaxTransferInputs);
+    QStringList byRound;
+    for (const std::uint64_t v : plan.limits)
+        byRound.append(QString::number(v));
+
+    QVariantMap limits = noteLimits();
+    limits.insert(addressHex, QVariantMap{
+        {QStringLiteral("noteCount"), int(values.size())},
+        {QStringLiteral("maxOneTxLepta"), QString::number(maxOneTx)},
+        {QStringLiteral("limited"), values.size() > kMaxTransferInputs},
+        {QStringLiteral("limitsByRound"), byRound},
+        {QStringLiteral("planComplete"), plan.complete},
+        {QStringLiteral("ceilingLepta"), QString::number(plan.ceiling)},
+    });
+    setNoteLimits(limits);
+    return true;
+}
+
+void BlockchainBackend::watchNoteLimit(QString addressHex)
+{
+    const QString address = normalizeHex(addressHex);
+    if (address.isEmpty() || !m_blockchainClient)
+        return;
+    m_watchedNoteLimits.insert(address);
+    m_noteLimitBalances.insert(address, accountBalances().value(address).toString());
+    updateNoteLimit(address);
+}
+
+// Called when balances are republished: a send, a bridge or a combine spent notes, so
+// an account whose balance moved has a different limit.
+void BlockchainBackend::refreshWatchedNoteLimits()
+{
+    const QVariantMap balances = accountBalances();
+    for (const QString& address : std::as_const(m_watchedNoteLimits)) {
+        const QString balance = balances.value(address).toString();
+        if (balance == m_noteLimitBalances.value(address))
+            continue;
+        m_noteLimitBalances.insert(address, balance);
+        updateNoteLimit(address);
+    }
+    if (!m_combineAddress.isEmpty())
+        checkCombined();
+}
+
+QVariantMap BlockchainBackend::combineNotes(QString addressHex)
+{
+    if (!m_blockchainClient)
+        return result::toVariantMap(result::err(QStringLiteral("Module not initialized.")));
+    const QString address = normalizeHex(addressHex);
+    if (!m_combineAddress.isEmpty() || m_untilActive)
+        return result::toVariantMap(result::err(tr("Already combining notes.")));
+    if (bridgingFrom(address)) {
+        const QString error = tr("A bridge from this account is running. Combine once it's deposited.");
+        finishCombine(address, QStringLiteral("error"), error);
+        return result::toVariantMap(result::err(error));
+    }
+    const RoundStart start = startCombineRound(address);
+    if (start.kind == RoundStart::Fits)
+        finishCombine(address, QStringLiteral("fits"));
+    if (start.kind == RoundStart::Failed) {
+        finishCombine(address, QStringLiteral("error"), start.error);
+        return result::toVariantMap(result::err(start.error));
+    }
+    return result::toVariantMap(LogosResult{true, QVariant(), QVariant()});
+}
+
+// Combine round after round until one transfer can carry amountLepta. The loop is driven
+// from checkCombined (each round's block) and stops on fits, cancel, can't-fit, or any
+// round's error or timeout (combine_plan::afterRound).
+QVariantMap BlockchainBackend::combineUntilFits(QString addressHex, QString amountLepta)
+{
+    if (!m_blockchainClient)
+        return result::toVariantMap(result::err(QStringLiteral("Module not initialized.")));
+    const QString address = normalizeHex(addressHex);
+    if (!m_combineAddress.isEmpty() || m_untilActive)
+        return result::toVariantMap(result::err(tr("Already combining notes.")));
+    bool ok = false;
+    const quint64 target = amountLepta.toULongLong(&ok);
+    if (!ok || target == 0)
+        return result::toVariantMap(result::err(tr("Enter an amount first.")));
+    if (bridgingFrom(address)) {
+        const QString error = tr("A bridge from this account is running. Combine once it's deposited.");
+        finishCombine(address, QStringLiteral("error"), error);
+        return result::toVariantMap(result::err(error));
+    }
+
+    m_watchedNoteLimits.insert(address);
+    if (!updateNoteLimit(address))
+        return result::toVariantMap(result::err(tr("Couldn't read this account's notes.")));
+    const QVariantMap limit = noteLimits().value(address).toMap();
+    const int rounds = combine_plan::roundsToFit(publishedPlan(limit), target);
+    m_combineLimitBefore = limit.value(QStringLiteral("maxOneTxLepta")).toString();
+    if (rounds == combine_plan::kCantFit) {
+        finishCombine(address, QStringLiteral("cantfit"));
+        return result::toVariantMap(result::err(tr("Even with every note merged, one transfer can't carry that much.")));
+    }
+    if (rounds == 0) {
+        finishCombine(address, QStringLiteral("fits"));
+        return result::toVariantMap(LogosResult{true, QVariant(), QVariant()});
+    }
+    m_untilActive = true;
+    m_untilCancel = false;
+    m_untilTarget = target;
+    m_untilRound = 1;
+    m_untilRounds = std::max(rounds, 0); // 0: more than the plan simulated
+    m_untilStartedAtMs = QDateTime::currentMSecsSinceEpoch();
+    m_untilLimitStart = m_combineLimitBefore;
+    const RoundStart start = startCombineRound(address);
+    if (start.kind == RoundStart::Fits)
+        finishCombine(address, QStringLiteral("fits"));
+    if (start.kind == RoundStart::Failed) {
+        finishCombine(address, QStringLiteral("error"), start.error); // "Stopped at round 1: …"
+        return result::toVariantMap(result::err(start.error));
+    }
+    return result::toVariantMap(LogosResult{true, QVariant(), QVariant()});
+}
+
+void BlockchainBackend::cancelCombine()
+{
+    if (!m_untilActive)
+        return;
+    m_untilCancel = true; // honoured when the round in flight reaches its block
+    publishCombineRunning(m_combineAddress);
+}
+
+void BlockchainBackend::publishCombineRunning(const QString& address)
+{
+    QVariantMap state{{QStringLiteral("address"), address},
+                      {QStringLiteral("active"), true},
+                      {QStringLiteral("limitBeforeLepta"),
+                       m_untilActive ? m_untilLimitStart : m_combineLimitBefore}};
+    if (m_untilActive) {
+        state.insert(QStringLiteral("until"), true);
+        state.insert(QStringLiteral("round"), m_untilRound);
+        state.insert(QStringLiteral("rounds"), m_untilRounds);
+        state.insert(QStringLiteral("targetLepta"), QString::number(m_untilTarget));
+        state.insert(QStringLiteral("startedAtMs"), m_untilStartedAtMs);
+        state.insert(QStringLiteral("cancelRequested"), m_untilCancel);
+    }
+    setCombineState(state);
+}
+
+void BlockchainBackend::finishCombine(QString address, const QString& outcome,
+                                      const QString& error)
+{
+    m_combineAddress.clear();
+    if (m_combineTimer)
+        m_combineTimer->stop();
+    const QVariantMap limit = noteLimits().value(address).toMap();
+    QVariantMap state{{QStringLiteral("address"), address},
+                      {QStringLiteral("active"), false},
+                      {QStringLiteral("outcome"), outcome},
+                      {QStringLiteral("noteCount"), limit.value(QStringLiteral("noteCount"))},
+                      {QStringLiteral("error"), error},
+                      {QStringLiteral("limitBeforeLepta"),
+                       m_untilActive ? m_untilLimitStart : m_combineLimitBefore},
+                      {QStringLiteral("limitAfterLepta"), limit.value(QStringLiteral("maxOneTxLepta"))}};
+    if (m_untilActive) {
+        state.insert(QStringLiteral("until"), true);
+        state.insert(QStringLiteral("round"), m_untilRound);
+        state.insert(QStringLiteral("rounds"), m_untilRounds);
+        state.insert(QStringLiteral("targetLepta"), QString::number(m_untilTarget));
+        state.insert(QStringLiteral("startedAtMs"), m_untilStartedAtMs);
+    }
+    m_untilActive = false;
+    m_untilCancel = false;
+    setCombineState(state);
+}
+
+BlockchainBackend::RoundStart BlockchainBackend::startCombineRound(const QString& address)
+{
+    // Sized from the notes as they are now: a stale list can still hold notes that a
+    // bridge or send has since spent, and the wallet would then reach for hundreds of
+    // tiny notes to make up the difference.
+    m_watchedNoteLimits.insert(address);
+    if (!updateNoteLimit(address))
+        return {RoundStart::Failed, tr("Couldn't read this account's notes.")};
+    const QVariantMap limit = noteLimits().value(address).toMap();
+    m_combineLimitBefore = limit.value(QStringLiteral("maxOneTxLepta")).toString();
+    if (!limit.value(QStringLiteral("limited")).toBool())
+        return {RoundStart::Fits, {}};
+
+    const LogosResult r = result::toLogosResult(m_blockchainClient->invokeRemoteMethod(
+        BLOCKCHAIN_MODULE_NAME, "wallet_transfer_funds", address, QStringList{address}, address,
+        m_combineLimitBefore, QString()));
+    if (!r.success)
+        return {RoundStart::Failed, r.error.toString().isEmpty() ? tr("The combining transfer failed.")
+                                                                 : r.error.toString()};
+    m_combineAddress = address;
+    m_combineCountBefore = limit.value(QStringLiteral("noteCount")).toInt();
+    m_combinePolls = 0;
+    publishCombineRunning(address);
+    if (!m_combineTimer) {
+        m_combineTimer = new QTimer(this);
+        m_combineTimer->setInterval(10000);
+        connect(m_combineTimer, &QTimer::timeout, this, [this] {
+            if (m_combineAddress.isEmpty())
+                return;
+            updateNoteLimit(m_combineAddress);
+            if (!checkCombined() && ++m_combinePolls >= kMaxBlockPolls)
+                finishCombine(m_combineAddress, QStringLiteral("timeout")); // stops a loop too
+        });
+    }
+    m_combineTimer->start();
+    return {RoundStart::Sent, {}};
+}
+
+bool BlockchainBackend::combiningFrom(const QString& address) const
+{
+    return !m_combineAddress.isEmpty() && m_combineAddress == address;
+}
+
+bool BlockchainBackend::bridgingFrom(const QString& address) const
+{
+    return bridgeState().value(QStringLiteral("active")).toBool() && m_bridgeJob.from == address;
+}
+
+// True once the combining transfer is in a block: the note count has dropped by about
+// the notes it folded in. In "until it fits" mode this decides the next round.
+bool BlockchainBackend::checkCombined()
+{
+    const QString address = m_combineAddress;
+    if (address.isEmpty())
+        return false;
+    const QVariantMap limit = noteLimits().value(address).toMap();
+    const int count = limit.value(QStringLiteral("noteCount")).toInt();
+    if (count > m_combineCountBefore - kMaxTransferInputs + kCombineSlack)
+        return false;
+    m_combineAddress.clear();
+    m_combineTimer->stop();
+    if (!m_untilActive) {
+        finishCombine(address, QStringLiteral("combined"));
+        return true;
+    }
+    const int left = combine_plan::roundsToFit(publishedPlan(limit), m_untilTarget);
+    const auto decision = combine_plan::afterRound(
+        "combined", m_untilCancel, limit.value(QStringLiteral("maxOneTxLepta")).toString().toULongLong(),
+        m_untilTarget, left);
+    if (!decision.next) {
+        finishCombine(address, QString::fromStdString(decision.outcome));
+        return true;
+    }
+    ++m_untilRound;
+    // Re-planned from the notes as they are now; 0 while more than the plan simulated.
+    m_untilRounds = left >= 0 ? m_untilRound - 1 + left : 0;
+    const RoundStart start = startCombineRound(address);
+    if (start.kind != RoundStart::Sent)
+        finishCombine(address, start.kind == RoundStart::Fits ? QStringLiteral("fits") : QStringLiteral("error"),
+                      start.error);
+    return true;
+}
+
 void BlockchainBackend::clearBlocks()
 {
     m_blockModel->clear();
@@ -3933,4 +4754,45 @@ void BlockchainBackend::copyToClipboard(QString text)
     }
     if (QClipboard* clipboard = QGuiApplication::clipboard())
         clipboard->setText(text);
+}
+
+// ---- Intents, through intents_module only (BlockchainIntents) ---------------------------------
+
+QString BlockchainBackend::deliver(const QString& dispatch, const QString& intent,
+                                   const QString& paramsJson, const QString& requester)
+{
+    return m_intents->deliver(dispatch, intent, paramsJson, requester);
+}
+
+bool BlockchainBackend::answerReceiveAddress(QString request, QString address)
+{
+    return m_intents->answerReceiveAddress(request, address);
+}
+
+void BlockchainBackend::declineReceiveAddress(QString request)
+{
+    m_intents->declineReceiveAddress(request);
+}
+
+void BlockchainBackend::takeBridgeHandOff(int n)
+{
+    m_intents->takeBridgeHandOff(n);
+}
+
+void BlockchainBackend::askLezDepositAccount()
+{
+    m_intents->askLezAccount();
+}
+
+LogosShutdown BlockchainBackend::aboutToUnload()
+{
+    // The plan stops acting: a tick or a status change during the close must not
+    // start or stop mining on a node that outlives this backend.
+    m_planHalted = true;
+    if (m_planTimer)
+        m_planTimer->stop();
+    m_unloadReturning = true;
+    const bool wait = m_intents->beginUnload();
+    m_unloadReturning = false;
+    return wait ? LogosShutdown::Asynchronous : LogosShutdown::Synchronous;
 }

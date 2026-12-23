@@ -185,11 +185,13 @@ void BlockModel::appendRaw(const QString& timestamp, const QString& rawJson)
     m_entries.prepend(e);
     endInsertRows();
 
-    if (m_entries.size() > kMaxBlocks) {
-        const int last = m_entries.size() - 1;
-        beginRemoveRows(QModelIndex(), last, last);
-        m_entries.remove(last);
-        endRemoveRows();
+    // Trimmed by a reset, never a row removal: Basecamp's copy of this list (Qt Remote
+    // Objects' replica) erases a removed row with no bounds check, and a copy still
+    // waiting for its row count crashed Basecamp when the app reopened during a sync.
+    if (m_entries.size() > kMaxBlocks + kTrimSlack) {
+        beginResetModel();
+        m_entries.resize(kMaxBlocks);
+        endResetModel();
     }
 
     emit countChanged();
