@@ -452,9 +452,8 @@ sections:
             # No peers and a 10 s bootstrap: online about 10 s after Start, and up
             # until stopped. With the unreachable peer, the node gives up on
             # catching up and shuts itself down about 20 s after starting.
-            # isolated-off: the same, with auto-claim off (targets: []).
             # corrupt-db: the same, with a database RocksDB can't open.
-            isolated|isolated-off|corrupt-db) cat > "$S/node/user_config.yaml" <<YAML
+            isolated|corrupt-db) cat > "$S/node/user_config.yaml" <<YAML
           version: 0.4.0
           network:
             backend:
@@ -478,9 +477,6 @@ sections:
               max_threads: 1
               max_tickets_per_block: 1
           YAML
-              if [ "$2" = isolated-off ]; then
-                printf '  auto_claim:\n    targets: []\n' >> "$S/node/user_config.yaml"
-              fi
               if [ "$2" = corrupt-db ]; then
                 mkdir -p "$S/node/state/db-v2"
                 printf 'not a manifest name' > "$S/node/state/db-v2/CURRENT"
@@ -504,18 +500,16 @@ sections:
           SH
           ls -R "$B"
         code_block: |
-          sh /tmp/bcui-scenarios/mk.sh <scenario> valid|targets-off|isolated|isolated-off|removed-setting|no-keystore|garbage|newer|v032-shape|node-0.3.4|node-0.3.0 [nosettings]
+          sh /tmp/bcui-scenarios/mk.sh <scenario> valid|targets-off|isolated|removed-setting|no-keystore|garbage|newer|v032-shape|node-0.3.4|node-0.3.0 [nosettings]
 
   # ── Row 2 ──────────────────────────────────────────────────────────────────
   - title: "Row 2: no config → Advanced → Generate"
     step: true
     text: |
-      Setup → Network → Keys → Fund, config in the data folder. A generated
-      config lists no claim targets, and then the node pays its own default:
-      the keystore's PoWClaim key, up to 2 TestToken. The Fund step starts
-      from exactly that, with auto-claim on, and Start writes what it shows.
-      (Until this fix the switch read the empty file as "off" and Start wrote
-      `targets: []`, which overrides the node's default — issue A.)
+      Setup → Network → Keys → Fund, config in the data folder. The Fund step
+      picks the account mining pays into, starting from the node's own default:
+      the keystore's PoWClaim key. Start writes it with no cap: when to stop
+      mining is the plan's to decide.
     steps:
       - title: "Start from nothing"
         run: "rm -rf /tmp/bcui-scenarios/r2"
@@ -595,41 +589,28 @@ sections:
               find_value: "onboardingMiningStep"
               property: "visible"
               value: true
-            - &auto-claim-on
-              name: "Auto-claim is on"
+            - &payee-set
+              name: "It pays an account: the node's default"
               action: expect_property
               find_by: "objectName"
-              find_value: "onboardingAutoClaimSwitch"
-              property: "checked"
-              value: true
-            - &default-target
-              name: "It pays the node's default, up to 2 TestToken"
-              # Only a target row shows this text (with a non-breaking space).
-              action: wait_for
-              texts: ["to 2\u00a0TestToken"]
-              timeout: 10000
-            - &one-target
-              name: "One target"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimTargets"
-              property: "targetCount"
-              value: 1
+              find_value: "onboardingPayee"
+              property: "currentIndex"
+              value: 2
             - *advance
             - &running
               name: "The node runs"
               action: wait_for
               texts: ["Stop Node"]
               timeout: 60000
-      - title: "On disk: one target, the keystore's PoWClaim key, up to 2 TestToken"
+      - title: "On disk: one target, the keystore's PoWClaim key, no cap"
         run: |
           set -eu; D=$(sh /tmp/bcui-scenarios/datadir.sh r2); [ -n "$D" ]
           K=$(sed -n '/^public_keys:/,/^secret_keys:/s/^  PoWClaim: //p' "$D/keystore.yaml"); [ -n "$K" ]
           test "$(grep -c '^    - public_key:' "$D/user_config.yaml")" -eq 1
           grep -Fqx "    - public_key: $K" "$D/user_config.yaml"
-          grep -Fqx '      threshold: 2000000000' "$D/user_config.yaml"
-          echo "row 2 on disk: PoWClaim, 2 TestToken"
-        expect_contains: ["row 2 on disk: PoWClaim, 2 TestToken"]
+          grep -Fqx '      threshold: 18446744073709551615' "$D/user_config.yaml"
+          echo "row 2 on disk: PoWClaim, no cap"
+        expect_contains: ["row 2 on disk: PoWClaim, no cap"]
       - title: "Second launch: the node view, same config, Start works"
         ui_test:
           launch: "nix run github:logos-blockchain/logos-blockchain-ui{release} --no-write-lock-file -- --height 1000 --user-dir /tmp/bcui-scenarios/r2/user"
@@ -652,67 +633,16 @@ sections:
               find_value: "nodeRunButton"
             - *running
 
-  # ── Rows 2b, 2c ────────────────────────────────────────────────────────────
-  - title: "Row 2b: Advanced → Generate, auto-claim switched off"
+  # ── Row 2c ────────────────────────────────────────────────────────────
+  - title: "Row 2c: Advanced → Generate, a different account"
     step: true
     text: |
-      Switching it off is the one way to say "no auto-claim", and that has to
-      be written: `targets: []`, because leaving the list out keeps the
-      node's default.
-    steps:
-      - title: "Start from nothing"
-        run: "rm -rf /tmp/bcui-scenarios/r2b"
-      - title: "Advanced, generate, switch auto-claim off, Start"
-        ui_test:
-          launch: "nix run github:logos-blockchain/logos-blockchain-ui{release} --no-write-lock-file -- --height 1000 --user-dir /tmp/bcui-scenarios/r2b/user"
-          qt_mcp: "result-mcp"
-          build_timeout: 3600
-          launch_timeout: 3600
-          tests:
-            - *loaded
-            - *advanced
-            - *pause-short
-            - *generate-card
-            - *advance
-            - *pause-short
-            - *test-net-peer
-            - *advance
-            - *pause-generate
-            - *on-keys
-            - *ack-keys
-            - *advance
-            - *pause-step
-            - *on-fund
-            - *auto-claim-on
-            - name: "Switch auto-claim off"
-              action: click_object
-              find_by: "objectName"
-              find_value: "onboardingAutoClaimSwitch"
-            - *pause-short
-            - name: "It is off"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "onboardingAutoClaimSwitch"
-              property: "checked"
-              value: false
-            - *advance
-            - *running
-      - title: "On disk: `targets: []`"
-        run: |
-          set -eu; D=$(sh /tmp/bcui-scenarios/datadir.sh r2b); [ -n "$D" ]
-          grep -Fqx '    targets: []' "$D/user_config.yaml"
-          echo "row 2b on disk: auto-claim off"
-        expect_contains: ["row 2b on disk: auto-claim off"]
-
-  - title: "Row 2c: Advanced → Generate, a different target"
-    step: true
-    text: |
-      Anything other than the default is written as it is shown: here the
-      default is removed and another account added, with no cap.
+      The account picked in the Fund step is the one written, here the one
+      before the default in the list.
     steps:
       - title: "Start from nothing"
         run: "rm -rf /tmp/bcui-scenarios/r2c"
-      - title: "Advanced, generate, replace the target, Start"
+      - title: "Advanced, generate, pick another account, Start"
         ui_test:
           launch: "nix run github:logos-blockchain/logos-blockchain-ui{release} --no-write-lock-file -- --height 1000 --user-dir /tmp/bcui-scenarios/r2c/user"
           qt_mcp: "result-mcp"
@@ -733,41 +663,25 @@ sections:
             - *advance
             - *pause-step
             - *on-fund
-            - *default-target
-            - name: "Remove the default"
-              action: click
-              target: "Remove"
-            - *pause-short
-            - name: "No targets left"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimTargets"
-              property: "targetCount"
-              value: 0
-            - name: "Pick an account, as arrow-down does"
+            - *payee-set
+            - &pick-other-payee
+              name: "Pick the account before it, as arrow-up does"
               action: call_method
               find_by: "objectName"
-              find_value: "powAccountCombo"
-              method: "incrementCurrentIndex"
-            - name: "No cap"
-              action: click_object
-              find_by: "objectName"
-              find_value: "powNoCapSwitch"
-            - name: "Add"
-              action: click_object
-              find_by: "objectName"
-              find_value: "powAddTargetButton"
+              find_value: "onboardingPayee"
+              method: "decrementCurrentIndex"
             - *pause-short
-            - *one-target
             - *advance
             - *running
-      - title: "On disk: that one target, uncapped"
+      - title: "On disk: that one account, no cap"
         run: |
           set -eu; D=$(sh /tmp/bcui-scenarios/datadir.sh r2c); [ -n "$D" ]
           test "$(grep -c '^    - public_key:' "$D/user_config.yaml")" -eq 1
+          K=$(sed -n '/^public_keys:/,/^secret_keys:/s/^  LeaderFunding: //p' "$D/keystore.yaml"); [ -n "$K" ]
+          grep -Fqx "    - public_key: $K" "$D/user_config.yaml"
           grep -Fqx '      threshold: 18446744073709551615' "$D/user_config.yaml"
-          echo "row 2c on disk: the chosen target"
-        expect_contains: ["row 2c on disk: the chosen target"]
+          echo "row 2c on disk: the chosen account"
+        expect_contains: ["row 2c on disk: the chosen account"]
 
   # ── Row 3 ──────────────────────────────────────────────────────────────────
   - title: "Row 3: no config → Advanced → Use an existing file"
@@ -872,7 +786,7 @@ sections:
     text: |
       The new node goes in `node-2/` inside the current node's folder. It
       starts at the Network step, with Exit; its Fund step offers the node's
-      default target, as in row 2. The next launch is on `node-2`.
+      default account, as in row 2. The next launch is on `node-2`.
     steps:
       - title: "A valid config, already chosen"
         run: "sh /tmp/bcui-scenarios/mk.sh r5 valid"
@@ -915,9 +829,7 @@ sections:
             - *advance
             - *pause-step
             - *on-fund
-            - *auto-claim-on
-            - *default-target
-            - *one-target
+            - *payee-set
             - *advance
             - *running
       - title: "On disk: node-2 with its own keystore, paying its own PoWClaim; the app saved it"
@@ -926,7 +838,7 @@ sections:
           test -f "$N/node-2/user_config.yaml"; test -f "$N/node-2/keystore.yaml"
           K=$(sed -n '/^public_keys:/,/^secret_keys:/s/^  PoWClaim: //p' "$N/node-2/keystore.yaml"); [ -n "$K" ]
           grep -Fqx "    - public_key: $K" "$N/node-2/user_config.yaml"
-          grep -Fqx '      threshold: 2000000000' "$N/node-2/user_config.yaml"
+          grep -Fqx '      threshold: 18446744073709551615' "$N/node-2/user_config.yaml"
           if cmp -s "$N/keystore.yaml" "$N/node-2/keystore.yaml"; then echo "same keystore"; exit 1; fi
           grep -Fqx "userConfigPath=$N/node-2/user_config.yaml" /tmp/bcui-scenarios/r5/user/BlockchainUI/settings.ini
           echo "row 5 on disk: ok"
@@ -951,14 +863,14 @@ sections:
   - title: "Row 5b: a second new node in the same session"
     step: true
     text: |
-      Each run of the wizard starts the Fund step from the defaults again:
-      auto-claim switched off, No cap or a typed threshold for one new node
-      do not carry over to the next. Nor does "I saved my keys": the second
-      node's keys are new, and nobody has saved them yet.
+      Each run of the wizard starts the Fund step from the default again: an
+      account picked for one new node does not carry over to the next. Nor
+      does "I saved my keys": the second node's keys are new, and nobody has
+      saved them yet.
     steps:
       - title: "A valid config, already chosen"
         run: "sh /tmp/bcui-scenarios/mk.sh r5b valid"
-      - title: "A new node with auto-claim off, then another"
+      - title: "A new node paying another account, then another node"
         ui_test:
           launch: "nix run github:logos-blockchain/logos-blockchain-ui{release} --no-write-lock-file -- --height 1000 --user-dir /tmp/bcui-scenarios/r5b/user"
           qt_mcp: "result-mcp"
@@ -981,20 +893,9 @@ sections:
             - *advance
             - *pause-step
             - *on-fund
-            - *auto-claim-on
-            - name: "Type a threshold in the add row"
-              action: set_text
-              find_by: "objectName"
-              find_value: "powThresholdField"
-              value: "123"
-            - name: "Turn No cap on in the add row"
-              action: click_object
-              find_by: "objectName"
-              find_value: "powNoCapSwitch"
-            - name: "Switch auto-claim off for node-2"
-              action: click_object
-              find_by: "objectName"
-              find_value: "onboardingAutoClaimSwitch"
+            - *payee-set
+            - *pick-other-payee
+            - *pause-short
             - *advance
             - *running
             - name: "Stop"
@@ -1027,32 +928,15 @@ sections:
             - *advance
             - *pause-step
             - *on-fund
-            - name: "No cap is off again"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "powNoCapSwitch"
-              property: "checked"
-              value: false
-            - name: "The threshold is back to its default"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "powThresholdField"
-              property: "text"
-              value: "0.1"
-            - name: "Auto-claim is on again for node-3"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "onboardingAutoClaimSwitch"
-              property: "checked"
-              value: true
-            - *default-target
-            - *one-target
+            - *payee-set
       - title: "On disk: node-2 kept its choice"
         run: |
           set -eu
-          grep -Fqx '    targets: []' /tmp/bcui-scenarios/r5b/node/node-2/user_config.yaml
-          echo "row 5b on disk: node-2 off"
-        expect_contains: ["row 5b on disk: node-2 off"]
+          N=/tmp/bcui-scenarios/r5b/node/node-2
+          K=$(sed -n '/^public_keys:/,/^secret_keys:/s/^  LeaderFunding: //p' "$N/keystore.yaml"); [ -n "$K" ]
+          grep -Fqx "    - public_key: $K" "$N/user_config.yaml"
+          echo "row 5b on disk: node-2 pays LeaderFunding"
+        expect_contains: ["row 5b on disk: node-2 pays LeaderFunding"]
 
   # ── Row 6 ──────────────────────────────────────────────────────────────────
   - title: "Row 6: the database folder Settings offers to reset"
@@ -1495,7 +1379,7 @@ sections:
             - *advance
             - *pause-step
             - *on-fund
-            - *auto-claim-on
+            - *payee-set
             - *advance
             - *running
       - title: "On disk: node-2 beside the untouched refused config; the app saved it"
@@ -1935,589 +1819,6 @@ sections:
             - *env-file
 
   # ── Claim account ──────────────────────────────────────────────────────────
-  - title: "Claim account C1–C6: what the box shows, what Claim sends"
-    step: true
-    text: |
-      "What Claim sends" is the Mining view's `claimAddress`, which the Claim
-      button passes on and which is read from the box itself. The view is the
-      one object with a `chainOnline` (false while the node is offline);
-      `autoClaimSelfDisarmed` would also match the backend replica.
-
-      Until #602's fix the box jumped to the first account whenever the list
-      changed — and on 0.4.0 the node reports its accounts in a new order on
-      every start — while Claim kept sending what was picked before, or
-      nothing, which asked the node to choose. Now manual claim always names
-      the account: nothing is picked until the user picks, a pick stays on its
-      account until that account leaves the list, and there is no "let the
-      node choose".
-
-      The first part runs on real node starts, picking the fixture's PoWClaim
-      key, whose address is known. The second feeds the view fixed lists, the
-      way the backend does, to pin each case.
-    steps:
-      - title: "A valid config, already chosen"
-        run: "sh /tmp/bcui-scenarios/mk.sh claim valid"
-      - title: "Real starts, then fixed lists"
-        ui_test:
-          launch: "nix run github:logos-blockchain/logos-blockchain-ui{release} --no-write-lock-file -- --height 1000 --user-dir /tmp/bcui-scenarios/claim/user"
-          qt_mcp: "result-mcp"
-          build_timeout: 3600
-          launch_timeout: 3600
-          tests:
-            - *loaded
-            - &mining-tab
-              name: "Mining"
-              action: click_object
-              find_by: "objectName"
-              find_value: "tabMining"
-            - *pause-short
-            - &box-unset
-              name: "Box: nothing picked"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimAccountCombo"
-              property: "currentIndex"
-              value: -1
-            - &sends-nothing
-              name: "Claim sends no account"
-              action: expect_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "claimAddress"
-              value: ""
-            - *start
-            - *running
-            - &pause-node
-              name: "(the node settles)"
-              action: sleep
-              ms: 5000
-            - name: "C2: the accounts arrived, and still nothing is picked"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimAccountCombo"
-              property: "displayText"
-              value: "Pick the account to pay"
-            - *sends-nothing
-            - &pick-next
-              name: "Pick the next account, as arrow-down does"
-              action: call_method
-              find_by: "objectName"
-              find_value: "claimAccountCombo"
-              method: "incrementCurrentIndex"
-            - name: "C3: the pick shows"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimAccountCombo"
-              property: "currentIndex"
-              value: 0
-            - name: "Pick the PoWClaim account"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "claimAccount"
-              value: "694dd7952307bb92bad3e431f2cbe486851e5a04034dd0840fe9c1546d18d027"
-            - *pause-short
-            - &shows-powclaim
-              name: "The box shows PoWClaim"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimAccountCombo"
-              property: "displayText"
-              value: "PoWClaim · 694dd795…18d027"
-            - &sends-powclaim
-              name: "Claim sends PoWClaim"
-              action: expect_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "claimAddress"
-              value: "694dd7952307bb92bad3e431f2cbe486851e5a04034dd0840fe9c1546d18d027"
-            - name: "Stop"
-              action: click_object
-              find_by: "objectName"
-              find_value: "nodeRunButton"
-            - *stopped
-            - *start
-            - *running
-            - *pause-node
-            - name: "C4: after the restart's new order, the box is still on PoWClaim"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimAccountCombo"
-              property: "displayText"
-              value: "PoWClaim · 694dd795…18d027"
-            - *sends-powclaim
-            - &clear
-              name: "Clear"
-              action: click_object
-              find_by: "objectName"
-              find_value: "clearClaimAccountButton"
-            - *pause-short
-            - *box-unset
-            - *sends-nothing
-            - &list-abc
-              name: "A fixed list arrives: Alpha, Beta, Gamma"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "accounts"
-              value: [{label: "Alpha", address: "aa01"}, {label: "Beta", address: "bb02"}, {label: "Gamma", address: "cc03"}]
-            - *pause-short
-            - &asks-for-account
-              name: "The box asks for an account"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimAccountCombo"
-              property: "displayText"
-              value: "Pick the account to pay"
-            - *sends-nothing
-            - *pick-next
-            - *pick-next
-            - &shows-beta
-              name: "C3: the box shows Beta"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimAccountCombo"
-              property: "displayText"
-              value: "Beta"
-            - &sends-beta
-              name: "Claim sends Beta"
-              action: expect_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "claimAddress"
-              value: "bb02"
-            - name: "The same accounts in a new order, as after a node restart"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "accounts"
-              value: [{label: "Gamma", address: "cc03"}, {label: "Alpha", address: "aa01"}, {label: "Beta", address: "bb02"}]
-            - *pause-short
-            - *shows-beta
-            - *sends-beta
-            - name: "A list without Beta"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "accounts"
-              value: [{label: "Alpha", address: "aa01"}, {label: "Gamma", address: "cc03"}]
-            - *pause-short
-            - name: "C5: nothing picked again"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimAccountCombo"
-              property: "displayText"
-              value: "Pick the account to pay"
-            - *sends-nothing
-            - *pick-next
-            - name: "Alpha picked"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimAccountCombo"
-              property: "displayText"
-              value: "Alpha"
-            - *clear
-            - *pause-short
-            - name: "C6: cleared"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimAccountCombo"
-              property: "displayText"
-              value: "Pick the account to pay"
-            - *sends-nothing
-
-  - title: "Claim account C7, C8: Claim always names the account"
-    step: true
-    text: |
-      Manual claim used to offer "let the node choose", which asks the node to
-      pay the auto-claim target furthest below its threshold — and the node
-      refuses when there is none (C7: no targets; C8: every target at its
-      threshold). Manual claim no longer depends on auto-claim's targets: with
-      or without them, Claim waits until an account is picked. While auto-claim
-      is on, Manual claim is hidden: auto-claim takes every ready ticket on
-      each tick, so a manual claim would almost always find none left. Getting
-      a node online with tickets is out of reach here, so the view is handed
-      pow_status's answers directly.
-    steps:
-      - title: "A valid config, already chosen"
-        run: "sh /tmp/bcui-scenarios/mk.sh nochoice valid"
-      - title: "No targets, a target below its threshold, every target reached"
-        ui_test:
-          launch: "nix run github:logos-blockchain/logos-blockchain-ui{release} --no-write-lock-file -- --height 1000 --user-dir /tmp/bcui-scenarios/nochoice/user"
-          qt_mcp: "result-mcp"
-          build_timeout: 3600
-          launch_timeout: 3600
-          tests:
-            - *loaded
-            - *mining-tab
-            - *pause-short
-            - name: "As pow_status would have it: the node runs"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "nodeRunning"
-              value: true
-            - name: "with a ticket to claim"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "claimableTickets"
-              value: 1
-            - name: "and pow_status has answered"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "powStatusKnown"
-              value: true
-            - name: "Two accounts"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "accounts"
-              value: [{label: "Alpha", address: "aa01"}, {label: "Beta", address: "bb02"}]
-            - name: "C7: no auto-claim targets"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "claimTargets"
-              value: []
-            - *pause-short
-            - *asks-for-account
-            - &claim-blocked
-              name: "Claim waits for an account"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimNowButton"
-              property: "enabled"
-              value: false
-            - name: "A target below its threshold"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "claimTargets"
-              value: [{address: "aa01", thresholdLepta: "2000000000", balanceLepta: "0", balanceKnown: true, reached: false, noCap: false}]
-            - *pause-short
-            - *asks-for-account
-            - *claim-blocked
-            - name: "C8: every target at its threshold"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "claimTargets"
-              value: [{address: "aa01", thresholdLepta: "2000000000", balanceLepta: "2000000000", balanceKnown: true, reached: true, noCap: false}]
-            - *pause-short
-            - *asks-for-account
-            - *claim-blocked
-            - *pick-next
-            - name: "Alpha picked"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimAccountCombo"
-              property: "displayText"
-              value: "Alpha"
-            - &claim-open
-              name: "With an account, Claim is open"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimNowButton"
-              property: "enabled"
-              value: true
-            - name: "Auto-claim is on"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "autoClaimArmed"
-              value: true
-            - *pause-short
-            - name: "Manual claim is hidden while auto-claim is on"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "manualClaimSection"
-              property: "visible"
-              value: false
-            - name: "Auto-claim off"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "autoClaimArmed"
-              value: false
-            - *pause-short
-            - name: "Manual claim is back"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "manualClaimSection"
-              property: "visible"
-              value: true
-            - *claim-open
-            - *clear
-            - *pause-short
-            - *asks-for-account
-            - *claim-blocked
-
-  - title: "Auto-claim errors stay in the Auto-claim section"
-    step: true
-    text: |
-      The switch's failures used to land in Manual claim's result line, and
-      every toggle cleared that line, wiping a manual claim's result. Each
-      section now has its own. Here the view is told the node runs with
-      auto-claim on while no node is running, so switching it off fails the
-      way it does after a shutdown.
-    steps:
-      - title: "A valid config, node not started"
-        run: "sh /tmp/bcui-scenarios/mk.sh ac-error valid"
-      - title: "Switch auto-claim off without a node"
-        ui_test:
-          launch: "nix run github:logos-blockchain/logos-blockchain-ui{release} --no-write-lock-file -- --height 1000 --user-dir /tmp/bcui-scenarios/ac-error/user"
-          qt_mcp: "result-mcp"
-          build_timeout: 3600
-          launch_timeout: 3600
-          tests:
-            - *loaded
-            - *mining-tab
-            - *pause-short
-            - name: "The view believes the node runs"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "nodeRunning"
-              value: true
-            - name: "pow_status has answered"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "powStatusKnown"
-              value: true
-            - name: "auto-claim is on"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "autoClaimArmed"
-              value: true
-            - name: "with a target"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "claimTargets"
-              value: [{address: "aa01", thresholdLepta: "2000000000", balanceLepta: "0", balanceKnown: true, reached: false, noCap: false}]
-            - *pause-short
-            - name: "The switch can be used"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSwitch"
-              property: "enabled"
-              value: true
-            - name: "Switch auto-claim off"
-              action: click_object
-              find_by: "objectName"
-              find_value: "autoClaimSwitch"
-            - &failure-back
-              name: "(the failure comes back)"
-              action: sleep
-              ms: 3000
-            - name: "Nothing under Manual claim (hidden now, so its text is what shows it)"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimResultText"
-              property: "text"
-              value: ""
-            - &failure-shown
-              name: "The failure shows under Auto-claim"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimResultText"
-              property: "visible"
-              value: true
-            - name: "and the switch is back on, as auto-claim still is"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSwitch"
-              property: "checked"
-              value: true
-            - name: "Now auto-claim is off"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "autoClaimArmed"
-              value: false
-            - *pause-short
-            - name: "Switch it on: a target below its threshold, so it goes to the node"
-              action: click_object
-              find_by: "objectName"
-              find_value: "autoClaimSwitch"
-            - *failure-back
-            - name: "No popup"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimNeedsTargets"
-              property: "opened"
-              value: false
-            - *failure-shown
-            - name: "and the switch is back off"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSwitch"
-              property: "checked"
-              value: false
-
-  - title: "Auto-claim with no targets: Set up auto-claim (issue M)"
-    step: true
-    text: |
-      A config written by 0.3.4–0.4.0's Advanced setup says `targets: []`,
-      which the node reads as "no auto-claim": the default target is not added
-      back. Once the running node reports that, the Auto-claim section says
-      why, and switching auto-claim on asks for an account first instead: Set
-      up opens the target editor, starting from the node's default (PoWClaim,
-      up to 2 TestToken). Save writes the targets, closes the dialog and
-      restarts the node, which reads them when it starts and arms auto-claim by
-      itself once it is online. Mining that was off stays off. The node has no
-      peers, so it stays up through the restart (one with only an unreachable
-      peer shuts itself down after about 20 s). pow_status's answer is handed
-      in; the save and the restart are real.
-    steps:
-      - title: "A config with auto-claim off, chosen"
-        run: "sh /tmp/bcui-scenarios/mk.sh setup-ac isolated-off"
-      - title: "Start, set up auto-claim, Save & restart"
-        ui_test:
-          launch: "nix run github:logos-blockchain/logos-blockchain-ui{release} --no-write-lock-file -- --height 1000 --user-dir /tmp/bcui-scenarios/setup-ac/user"
-          qt_mcp: "result-mcp"
-          build_timeout: 3600
-          launch_timeout: 3600
-          tests:
-            - *loaded
-            - *mining-tab
-            - *start
-            - *running
-            - *pause-node
-            - name: "pow_status answers"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "powStatusKnown"
-              value: true
-            - name: "with no targets"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "claimTargets"
-              value: []
-            - *pause-short
-            - &switch-off
-              name: "The switch is off"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSwitch"
-              property: "checked"
-              value: false
-            - name: "The section says why"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimHint"
-              property: "text"
-              value: "Auto-claim is off: no account is set for it to pay. Switch it on to choose one."
-            - &switch-on
-              name: "Switch auto-claim on"
-              action: click_object
-              find_by: "objectName"
-              find_value: "autoClaimSwitch"
-            - *pause-short
-            - &asks-for-targets
-              name: "It asks for an account first"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimNeedsTargets"
-              property: "opened"
-              value: true
-            - *switch-off
-            - name: "Cancel"
-              action: click_object
-              find_by: "objectName"
-              find_value: "autoClaimNeedsTargetsCancel"
-            - *pause-short
-            - name: "Nothing opens"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSetupDialog"
-              property: "opened"
-              value: false
-            - *switch-on
-            - *pause-short
-            - *asks-for-targets
-            - &set-up
-              name: "Set up"
-              action: click_object
-              find_by: "objectName"
-              find_value: "autoClaimNeedsTargetsGo"
-            - *pause-step
-            - name: "The dialog opens"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSetupDialog"
-              property: "opened"
-              value: true
-            - *default-target
-            - name: "One target: the node's default"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSetupTargets"
-              property: "targetCount"
-              value: 1
-            - name: "Cancel"
-              action: click_object
-              find_by: "objectName"
-              find_value: "autoClaimSetupCancel"
-            - *pause-short
-            - name: "Closed, nothing saved"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSetupDialog"
-              property: "opened"
-              value: false
-            - *switch-on
-            - *pause-short
-            - *set-up
-            - *pause-step
-            - name: "Save & restart"
-              action: click_object
-              find_by: "objectName"
-              find_value: "autoClaimSetupSave"
-            - name: "(saving)"
-              action: sleep
-              ms: 3000
-            - name: "The dialog closes as the restart begins"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSetupDialog"
-              property: "opened"
-              value: false
-            - &restart-pause
-              name: "(the node stops and starts again)"
-              action: sleep
-              ms: 25000
-            - &runs-again
-              name: "The node runs again"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "nodeRunButton"
-              property: "text"
-              value: "Stop Node"
-            - name: "Mining is still off"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "fundMiningButton"
-              property: "text"
-              value: "Fund"
-      - title: "On disk: PoWClaim, up to 2 TestToken, in place of the empty list; two starts"
-        run: |
-          set -eu; C=/tmp/bcui-scenarios/setup-ac/node/user_config.yaml
-          if grep -Fq 'targets: []' "$C"; then echo "still empty"; exit 1; fi
-          test "$(grep -c '^    - public_key:' "$C")" -eq 1
-          grep -Fqx '    - public_key: 694dd7952307bb92bad3e431f2cbe486851e5a04034dd0840fe9c1546d18d027' "$C"
-          grep -Fqx '      threshold: 2000000000' "$C"
-          n=$(cat /tmp/bcui-scenarios/setup-ac/node/logs/logos-blockchain.log.2* | grep -c "Service 'Tracing' is ready.")
-          echo "node starts: $n"; test "$n" -eq 2
-          echo "M on disk: PoWClaim target saved"
-        expect_contains: ["M on disk: PoWClaim target saved"]
-
   - title: "Save & restart: mining comes back on; a Stop during it wins"
     step: true
     text: |
@@ -2526,8 +1827,8 @@ sections:
       cancels the start still to come, or stops the node again if the start
       has begun. Mining that was on when the restart began comes back on with
       the node. This node has no peers and is online 10 s after a start; the
-      backend is driven through its replica, since Fund waits for a synced
-      node. A restart here takes milliseconds, so the Stop can land on either
+      restarts go through the backend's replica, and mining through the
+      header's button, which the plan follows. A restart here takes milliseconds, so the Stop can land on either
       side of the start; what is checked is that nothing starts after it.
     steps:
       - title: "An isolated node's config, already chosen"
@@ -2542,34 +1843,39 @@ sections:
             - *loaded
             - *start
             - *running
-            - *pause-node
-            - name: "Mining on"
-              action: call_method
-              find_by: "nodeModuleReachable"
-              find_value: "true"
-              method: "powStartMining"
-            - *pause-short
-            - &mining-on
-              name: "Mining is on"
-              action: expect_property
+            - &pause-node
+              name: "(the node settles)"
+              action: sleep
+              ms: 5000
+            - name: "Start mining"
+              action: click_object
               find_by: "objectName"
               find_value: "fundMiningButton"
-              property: "text"
-              value: "Stop Mining"
+            - name: "Mining is on"
+              action: wait_for
+              texts: ["Stop mining"]
+              timeout: 60000
             - &restart
               name: "Restart"
               action: call_method
               find_by: "nodeModuleReachable"
               find_value: "true"
               method: "restartBlockchain"
-            - *restart-pause
-            - *runs-again
+            - name: "(the node stops and starts again)"
+              action: sleep
+              ms: 25000
+            - name: "The node runs again"
+              action: expect_property
+              find_by: "objectName"
+              find_value: "nodeRunButton"
+              property: "text"
+              value: "Stop Node"
             - name: "Mining is back on"
               action: expect_property
               find_by: "objectName"
               find_value: "fundMiningButton"
               property: "text"
-              value: "Stop Mining"
+              value: "Stop mining"
             - *restart
             - name: "Stop while it stops"
               action: call_method
@@ -2598,231 +1904,13 @@ sections:
             }'
         expect_contains: ["restart on disk: ok"]
 
-  - title: "Targets an account already holds"
-    step: true
-    text: |
-      Auto-claim stops paying an account once it holds the target's threshold,
-      and turns itself off when every target is there. The target editor shows
-      each target's balance and says when one is already met; Save stays off
-      while every target is met, and a threshold of 0 is refused. When the
-      node has turned auto-claim off that way, switching it on asks to change
-      the targets first: the same dialog, starting from the current targets.
-      A target row names its account once, beside its address (it used to
-      repeat the short address before the full one). No node runs; the view
-      is handed the node's answers and the balances.
-    steps:
-      - title: "A valid config, node not started"
-        run: "sh /tmp/bcui-scenarios/mk.sh met valid"
-      - title: "The default target already met, then every target met"
-        ui_test:
-          launch: "nix run github:logos-blockchain/logos-blockchain-ui{release} --no-write-lock-file -- --height 1000 --user-dir /tmp/bcui-scenarios/met/user"
-          qt_mcp: "result-mcp"
-          build_timeout: 3600
-          launch_timeout: 3600
-          tests:
-            - *loaded
-            - *mining-tab
-            - *pause-short
-            - name: "The view believes the node runs"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "nodeRunning"
-              value: true
-            - name: "pow_status has answered"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "powStatusKnown"
-              value: true
-            - name: "with no targets"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "claimTargets"
-              value: []
-            - name: "Two accounts"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "accounts"
-              value: [{address: "694dd7952307bb92bad3e431f2cbe486851e5a04034dd0840fe9c1546d18d027", name: "PoWClaim", label: "PoWClaim · 694dd795…18d027"}, {address: "06d7db1bbd589f48eab1d133de24e84b61976bfb1ba247c979a9759d7c63cd0d", name: "LeaderFunding", label: "LeaderFunding · 06d7db1b…63cd0d"}]
-            - name: "PoWClaim holds 2 TestToken, LeaderFunding nothing"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "accountBalances"
-              value: {"694dd7952307bb92bad3e431f2cbe486851e5a04034dd0840fe9c1546d18d027": "2000000000", "06d7db1bbd589f48eab1d133de24e84b61976bfb1ba247c979a9759d7c63cd0d": "0"}
-            - *pause-short
-            - *switch-on
-            - *pause-short
-            - *asks-for-targets
-            - &nothing-sent
-              name: "Nothing went to the node (it isn't running, so a call would fail)"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimResultText"
-              property: "visible"
-              value: false
-            - *set-up
-            - *pause-step
-            - name: "The default target is already met"
-              # Only a target row with a known balance shows this text.
-              action: wait_for
-              texts: ["Already holds 2\u00a0TestToken: auto-claim won't pay this one."]
-              timeout: 10000
-            - &row-name
-              name: "The row names its account once"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "setupPowTargetName"
-              property: "text"
-              value: "PoWClaim"
-            - &all-met
-              name: "The dialog says auto-claim would turn straight off"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSetupAllMet"
-              property: "shown"
-              value: true
-            - &save-off
-              name: "Save is off"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSetupSave"
-              property: "enabled"
-              value: false
-            - name: "Pick LeaderFunding, as arrow-down does"
-              action: call_method
-              find_by: "objectName"
-              find_value: "setupPowAccountCombo"
-              method: "incrementCurrentIndex"
-            - name: "Pick LeaderFunding, as arrow-down does"
-              action: call_method
-              find_by: "objectName"
-              find_value: "setupPowAccountCombo"
-              method: "incrementCurrentIndex"
-            - name: "A threshold of 0"
-              action: set_text
-              find_by: "objectName"
-              find_value: "setupPowThresholdField"
-              value: "0"
-            - *pause-short
-            - name: "is refused"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "setupPowAddTargetButton"
-              property: "enabled"
-              value: false
-            - name: "A threshold of 1"
-              action: set_text
-              find_by: "objectName"
-              find_value: "setupPowThresholdField"
-              value: "1"
-            - *pause-short
-            - name: "can be added"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "setupPowAddTargetButton"
-              property: "enabled"
-              value: true
-            - name: "Add"
-              action: click_object
-              find_by: "objectName"
-              find_value: "setupPowAddTargetButton"
-            - *pause-short
-            - name: "Two targets"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSetupTargets"
-              property: "targetCount"
-              value: 2
-            - name: "The new one shows its balance"
-              action: wait_for
-              texts: ["Holds 0\u00a0TestToken"]
-              timeout: 10000
-            - name: "One target still pays, so no warning"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSetupAllMet"
-              property: "shown"
-              value: false
-            - name: "and Save is on"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSetupSave"
-              property: "enabled"
-              value: true
-            - &setup-cancel
-              name: "Cancel"
-              action: click_object
-              find_by: "objectName"
-              find_value: "autoClaimSetupCancel"
-            - *pause-short
-            - name: "Now the node has a target, already reached"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "claimTargets"
-              value: [{address: "694dd7952307bb92bad3e431f2cbe486851e5a04034dd0840fe9c1546d18d027", thresholdLepta: "2000000000", balanceLepta: "2000000000", balanceKnown: true, reached: true, noCap: false}]
-            - name: "and has turned auto-claim off"
-              action: set_property
-              find_by: "chainOnline"
-              find_value: "false"
-              property: "autoClaimSelfDisarmed"
-              value: true
-            - *pause-short
-            - name: "The section says why it is off"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimHint"
-              property: "text"
-              value: "Every target has reached the balance it stops at, so the node turned auto-claim off. Switch it on to change the targets."
-            - name: "The target row names the account once"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "claimTargetAccount"
-              property: "text"
-              value: "PoWClaim"
-            - *switch-on
-            - *pause-short
-            - name: "It asks to change the targets first"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimNeedsTargets"
-              property: "title"
-              value: "Change the targets first"
-            - *switch-off
-            - *nothing-sent
-            - name: "Change targets"
-              action: click_object
-              find_by: "objectName"
-              find_value: "autoClaimNeedsTargetsGo"
-            - *pause-step
-            - name: "The dialog opens on the current targets"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSetupDialog"
-              property: "title"
-              value: "Change auto-claim targets"
-            - name: "One target, the node's"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "autoClaimSetupTargets"
-              property: "targetCount"
-              value: 1
-            - *row-name
-            - *all-met
-            - *save-off
-            - *setup-cancel
-
   - title: "Accounts in alphabetical order"
     step: true
     text: |
       The node lists its accounts in a new order on every start (its wallet
       keeps them in a hash map), and every account list used to follow it.
       The app now sorts them by name, the keystore's title, with unnamed keys
-      last by address. Checked through the claim box, before and after a
+      last by address. Checked through Transfer's From, before and after a
       restart.
     steps:
       - title: "A valid config, already chosen"
@@ -2835,31 +1923,35 @@ sections:
           launch_timeout: 3600
           tests:
             - *loaded
-            - *mining-tab
             - *pause-short
             - *start
             - *running
             - *pause-node
-            - *pick-next
+            - &pick-next
+              name: "The next row, as arrow-down does"
+              action: call_method
+              find_by: "objectName"
+              find_value: "transferFromCombo"
+              method: "incrementCurrentIndex"
             - &first-blendzk
               name: "First: BlendZk"
               action: expect_property
               find_by: "objectName"
-              find_value: "claimAccountCombo"
+              find_value: "transferFromCombo"
               property: "displayText"
               value: "BlendZk · f5c8a73d…5baf1a"
             - *pick-next
             - name: "Then LeaderFunding"
               action: expect_property
               find_by: "objectName"
-              find_value: "claimAccountCombo"
+              find_value: "transferFromCombo"
               property: "displayText"
               value: "LeaderFunding · 06d7db1b…63cd0d"
             - *pick-next
             - name: "Then PoWClaim"
               action: expect_property
               find_by: "objectName"
-              find_value: "claimAccountCombo"
+              find_value: "transferFromCombo"
               property: "displayText"
               value: "PoWClaim · 694dd795…18d027"
             - name: "Stop"
@@ -2870,8 +1962,12 @@ sections:
             - *start
             - *running
             - *pause-node
-            - *clear
-            - *pause-short
+            - name: "Nothing picked"
+              action: set_property
+              find_by: "objectName"
+              find_value: "transferFromCombo"
+              property: "currentIndex"
+              value: -1
             - *pick-next
             - *first-blendzk
 
@@ -3003,7 +2099,7 @@ sections:
               find_by: "objectName"
               find_value: "transferAvailable"
               property: "text"
-              value: "Available: 2\u00a0TestToken"
+              value: "2\u00a0TestToken"
             - name: "Send 3"
               action: set_text
               find_by: "objectName"
@@ -3028,7 +2124,7 @@ sections:
               find_by: "objectName"
               find_value: "transferAvailable"
               property: "text"
-              value: "Available: 5\u00a0TestToken"
+              value: "5\u00a0TestToken"
             - name: "and 3 is fine now"
               action: expect_property
               find_by: "objectName"
@@ -3081,9 +2177,9 @@ sections:
               find_by: "objectName"
               find_value: "transferFromCombo"
               method: "incrementCurrentIndex"
-            - name: "Available: 0, once the node is online"
+            - name: "0 available, once the node is online"
               action: wait_for
-              texts: ["Available: 0\u00a0TestToken"]
+              texts: ["0\u00a0TestToken"]
               timeout: 90000
             - name: "Channel Deposit: pick a source"
               action: call_method
@@ -3243,10 +2339,10 @@ sections:
               texts: ["The node stopped by itself. Can't reach the configured peers. Check your internet connection; if it keeps happening, the peers in the config may be out of date."]
               timeout: 90000
 
-  - title: "Account pickers: Transfer, Channel Deposit, the Fund step"
+  - title: "Account pickers: Transfer, Channel Deposit"
     step: true
     text: |
-      Every account picker behaves like the claim box: nothing is picked until
+      Every account picker behaves alike: nothing is picked until
       the user picks, a pick stays on its account when the list changes, and
       an account that leaves the list means no pick. Transfer's From used to
       start on whichever account came first and move to the new first one
@@ -3567,73 +2663,6 @@ sections:
               find_value: "depositFundingPicker"
               property: "address"
               value: ""
-            - name: "Fund target: a list arrives"
-              action: set_property
-              find_by: "objectName"
-              find_value: "powAccountCombo"
-              property: "model"
-              value: [{label: "Alpha", address: "aa01"}, {label: "Beta", address: "bb02"}, {label: "Gamma", address: "cc03"}]
-            - *pause-short
-            - name: "Fund target: nothing picked"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "powAccountCombo"
-              property: "currentIndex"
-              value: -1
-            - name: "Fund target: arrow-down"
-              action: call_method
-              find_by: "objectName"
-              find_value: "powAccountCombo"
-              method: "incrementCurrentIndex"
-            - name: "Fund target: arrow-down"
-              action: call_method
-              find_by: "objectName"
-              find_value: "powAccountCombo"
-              method: "incrementCurrentIndex"
-            - name: "Fund target: Beta picked"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "powAccountCombo"
-              property: "currentValue"
-              value: "bb02"
-            - name: "Fund target: the same accounts, new order"
-              action: set_property
-              find_by: "objectName"
-              find_value: "powAccountCombo"
-              property: "model"
-              value: [{label: "Gamma", address: "cc03"}, {label: "Alpha", address: "aa01"}, {label: "Beta", address: "bb02"}]
-            - *pause-short
-            - name: "Fund target: still Beta"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "powAccountCombo"
-              property: "currentValue"
-              value: "bb02"
-            - name: "Fund target: the form still holds Beta"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "powAccountCombo"
-              property: "address"
-              value: "bb02"
-            - name: "Fund target: Beta leaves the list"
-              action: set_property
-              find_by: "objectName"
-              find_value: "powAccountCombo"
-              property: "model"
-              value: [{label: "Alpha", address: "aa01"}, {label: "Gamma", address: "cc03"}]
-            - *pause-short
-            - name: "Fund target: nothing picked"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "powAccountCombo"
-              property: "currentIndex"
-              value: -1
-            - name: "Fund target: and the form holds nothing"
-              action: expect_property
-              find_by: "objectName"
-              find_value: "powAccountCombo"
-              property: "address"
-              value: ""
 
   - title: "Not covered here"
     text: |
@@ -3643,9 +2672,6 @@ sections:
       - **Quick start** (rows 1, 14 and 14b): it always dials the module's real
         bootstrap peers, and this suite stays off the network.
       - **A real claim**: paying out needs an online node with mined tickets;
-        the claim box is checked with pow_status's answers handed in directly.
-      - **The Mining tab with an online node**, where targets show up through
-        `pow_status` and auto-claim arms itself after Set up auto-claim's
-        restart.
+        none is made here.
       - **The view unloaded mid-restart**: Basecamp can unload the app's view;
         the standalone app can't.

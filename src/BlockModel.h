@@ -11,7 +11,7 @@
 // plus a list of prettified per-transaction JSON; unparsable payloads are kept
 // as raw text (ParsedRole == false) so nothing is ever silently dropped.
 //
-// Newest block is row 0. Only the latest kMaxBlocks are retained.
+// Newest block is row 0. The latest kMaxBlocks are kept, kMaxBlocks + kTrimSlack at most.
 class BlockModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
@@ -40,7 +40,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     // Parse a raw `newBlock` payload and insert it as the newest block (row 0),
-    // evicting the oldest once kMaxBlocks is exceeded.
+    // trimming back to kMaxBlocks once kMaxBlocks + kTrimSlack is exceeded.
     Q_INVOKABLE void appendRaw(const QString& timestamp, const QString& rawJson);
     Q_INVOKABLE void clear();
 
@@ -76,5 +76,7 @@ private:
     };
 
     static constexpr int kMaxBlocks = 100;
+    // How far past kMaxBlocks the list grows before one reset trims it back.
+    static constexpr int kTrimSlack = 100;
     QVector<Entry> m_entries;
 };

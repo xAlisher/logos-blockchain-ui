@@ -64,6 +64,11 @@ jobs:
           name: logos-co
           authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
 
+      # The plain C++ unit tests (tests/run-unit.sh), as the flake's check: fast, and
+      # they fail the job before the long doc-test build starts.
+      - name: Unit tests
+        run: nix build .#checks.x86_64-linux.unit -L
+
       # The commit under test. For PRs it's the head commit (so the spec's
       # `{release}` placeholder resolves to THIS PR's code, not main). Fork PRs
       # blank it (their head isn't in this repo) so the run falls back to main.

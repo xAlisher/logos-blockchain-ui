@@ -3,11 +3,14 @@ import QtQuick.Layouts
 
 import Logos.Theme
 import Logos.Controls
+import Logos.Layouts
 
 import "../controls"
 
-// Wallet section: Accounts, Transfer and Channel Deposit behind a left menu.
-RowLayout {
+// Wallet section: Accounts, Transfer, Bridge and Channel Deposit. Beside a list from
+// tablet width up; on a phone the list is the page and a section opens under
+// a "‹ Wallet" row.
+LogosSections {
     id: root
 
     property var accountsModel: null
@@ -23,6 +26,15 @@ RowLayout {
     // The LEZ channel a deposit can be pre-filled with, or empty when this
     // build carries none.
     property string lezChannelId: ""
+    // How much one transfer can carry (BlockchainBackend.noteLimits, combineState).
+    property var noteLimits: ({})
+    property var combineState: ({})
+    // Bridge to LEZ: the account, the channel check and the run, as BridgeView takes them.
+    property var bridgeTarget: null
+    property string bridgeTargetNote: ""
+    property string channelCheck: ""
+    property string channelCheckDetail: ""
+    property var bridgeState: ({})
 
     // ---- Requests out (the host orchestrates these) ----
     signal refreshAccountsRequested()
@@ -33,9 +45,18 @@ RowLayout {
                            var fundingPublicKeyHexes, string maxTxFee,
                            string optionalTipHex)
     signal copyToClipboard(string text)
+    signal noteLimitWanted(string addressHex)
+    signal combineRequested(string addressHex)
+    signal combineUntilFitsRequested(string addressHex, string amountLepta)
+    signal cancelCombineRequested()
+    signal chooseLezAccountRequested()
+    signal channelRecheckRequested()
+    signal bridgeRequested(string fromKeyHex, string amount, string depositCode, string toLabel)
 
     // ---- Results back in ----
     function setTransferHash(hash) { transferView.setTransferHash(hash) }
+    // Opens the Bridge section (blockchain.bridge); LogosSections opens it on a phone too.
+    function showBridge() { root.currentIndex = d.bridgeIndex }
     function setTransferError(message) { transferView.setTransferError(message) }
     function setNotes(address, value) { channelDepositView.setNotes(address, value) }
     function setNotesError(address, message) {
@@ -45,75 +66,102 @@ RowLayout {
         channelDepositView.setSubmitResult(success, value)
     }
 
-    spacing: Theme.spacing.large
-
-    SectionNav {
-        objectName: "walletNav"
-        // Index-for-index with walletStack's children below.
-        sections: [
-            // No needsNode: every section states why it cannot answer
-            // rather than being unreachable, same as the tabs above.
-            { label: qsTr("Accounts"), icon: "" },
-            { label: qsTr("Transfer"), icon: "" },
-            { label: qsTr("Channel Deposit"), icon: "" }
-        ]
-        nodeRunning: root.nodeRunning
-        currentIndex: walletStack.currentIndex
-        onSectionActivated: (index) => walletStack.currentIndex = index
+    // The tab already names the page; the title only labels the phone's back row.
+    title: root.twoPane ? "" : qsTr("Wallet")
+    QtObject {
+        id: d
+        // Section indexes, in the order of `sections` and the stack below.
+        readonly property int bridgeIndex: 2
     }
+    sections: [
+        { title: qsTr("Accounts") },
+        { title: qsTr("Transfer") },
+        { title: qsTr("Bridge") },
+        { title: qsTr("Channel Deposit") }
+    ]
 
-    LogosFrame {
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        padding: Theme.spacing.large
-        backgroundColor: Theme.palette.surfaceRaised
-        borderColor: "transparent"
-        radius: Theme.spacing.radiusLarge
+    // The section card adds no padding; a page keeps the page margin, as
+    // the design system's own section pages do.
+    StackLayout {
+        id: walletStack
+        anchors.fill: parent
+        anchors.margins: Theme.pageMargin(parent.width)
+        currentIndex: root.currentIndex
 
-        contentItem: StackLayout {
-            id: walletStack
+        AccountsView {
+            id: accountsView
+            nodeOffSeverity: root.nodeOffSeverity
+            nodeOffReason: root.nodeOffReason
+            accountsModel: root.accountsModel
+            onRefreshAccountsRequested: root.refreshAccountsRequested()
+            onCopyToClipboard: (text) => root.copyToClipboard(text)
+        }
 
-            AccountsView {
-                id: accountsView
-                nodeOffSeverity: root.nodeOffSeverity
-                nodeOffReason: root.nodeOffReason
-                accountsModel: root.accountsModel
-                onRefreshAccountsRequested: root.refreshAccountsRequested()
-                onCopyToClipboard: (text) => root.copyToClipboard(text)
-            }
+        TransferView {
+            id: transferView
+            objectName: "transferView"
+            nodeOffSeverity: root.nodeOffSeverity
+            nodeRunning: root.nodeRunning
+            nodeOffReason: root.nodeOffReason
+            accountRows: root.accountRows
+            accountBalances: root.accountBalances
+            noteLimits: root.noteLimits
+            combineState: root.combineState
+            onTransferRequested: (fromKeyHex, toKeyHex, amount) =>
+                root.transferRequested(fromKeyHex, toKeyHex, amount)
+            onCopyToClipboard: (text) => root.copyToClipboard(text)
+            onNoteLimitWanted: (addressHex) => root.noteLimitWanted(addressHex)
+            onCombineRequested: (addressHex) => root.combineRequested(addressHex)
+            onCombineUntilFitsRequested: (addressHex, amountLepta) => root.combineUntilFitsRequested(addressHex, amountLepta)
+            onCancelCombineRequested: root.cancelCombineRequested()
+        }
 
-            TransferView {
-                id: transferView
-                objectName: "transferView"
-                nodeOffSeverity: root.nodeOffSeverity
-                nodeRunning: root.nodeRunning
-                nodeOffReason: root.nodeOffReason
-                accountRows: root.accountRows
-                accountBalances: root.accountBalances
-                onTransferRequested: (fromKeyHex, toKeyHex, amount) =>
-                    root.transferRequested(fromKeyHex, toKeyHex, amount)
-                onCopyToClipboard: (text) => root.copyToClipboard(text)
-            }
+        // Bridge to LEZ, apart from Transfer: its own flow (an intent, a deposit,
+        // about 10 hours to finality), with room for the way back later.
+        BridgeView {
+            id: bridgeView
+            nodeOffSeverity: root.nodeOffSeverity
+            nodeRunning: root.nodeRunning
+            nodeOffReason: root.nodeOffReason
+            accountRows: root.accountRows
+            accountBalances: root.accountBalances
+            objectName: "bridgeView"
+            lezChannel: root.lezChannelId
+            target: root.bridgeTarget
+            targetNote: root.bridgeTargetNote
+            channelCheck: root.channelCheck
+            channelCheckDetail: root.channelCheckDetail
+            bridgeState: root.bridgeState
+            noteLimits: root.noteLimits
+            combineState: root.combineState
+            onChooseAccountRequested: root.chooseLezAccountRequested()
+            onChannelRecheckRequested: root.channelRecheckRequested()
+            onBridgeRequested: (fromKeyHex, amount, depositCode, toLabel) =>
+                root.bridgeRequested(fromKeyHex, amount, depositCode, toLabel)
+            onNoteLimitWanted: (addressHex) => root.noteLimitWanted(addressHex)
+            onCombineRequested: (addressHex) => root.combineRequested(addressHex)
+            onCombineUntilFitsRequested: (addressHex, amountLepta) => root.combineUntilFitsRequested(addressHex, amountLepta)
+            onCancelCombineRequested: root.cancelCombineRequested()
+        }
 
-            ChannelDepositView {
-                id: channelDepositView
-                objectName: "channelDepositView"
-                nodeOffSeverity: root.nodeOffSeverity
-                nodeOffReason: root.nodeOffReason
-                accountRows: root.accountRows
-                accountBalances: root.accountBalances
-                nodeRunning: root.nodeRunning
-                lezChannelId: root.lezChannelId
-                onGetNotesRequested: (addressHex, optionalTipHex) =>
-                    root.getNotesRequested(addressHex, optionalTipHex)
-                onSubmitRequested: (channelIdHex, inputNoteIdHexes, metadataBase58,
-                                    changePublicKeyHex, fundingPublicKeyHexes,
-                                    maxTxFee, optionalTipHex) =>
-                    root.submitRequested(channelIdHex, inputNoteIdHexes, metadataBase58,
-                                         changePublicKeyHex, fundingPublicKeyHexes,
-                                         maxTxFee, optionalTipHex)
-                onCopyToClipboard: (text) => root.copyToClipboard(text)
-            }
+        ChannelDepositView {
+            id: channelDepositView
+            objectName: "channelDepositView"
+            nodeOffSeverity: root.nodeOffSeverity
+            nodeOffReason: root.nodeOffReason
+            accountRows: root.accountRows
+            accountBalances: root.accountBalances
+            nodeRunning: root.nodeRunning
+            lezChannelId: root.lezChannelId
+            onGetNotesRequested: (addressHex, optionalTipHex) =>
+                root.getNotesRequested(addressHex, optionalTipHex)
+            onSubmitRequested: (channelIdHex, inputNoteIdHexes, metadataBase58,
+                                changePublicKeyHex, fundingPublicKeyHexes,
+                                maxTxFee, optionalTipHex) =>
+                root.submitRequested(channelIdHex, inputNoteIdHexes, metadataBase58,
+                                     changePublicKeyHex, fundingPublicKeyHexes,
+                                     maxTxFee, optionalTipHex)
+            onCopyToClipboard: (text) => root.copyToClipboard(text)
         }
     }
 }

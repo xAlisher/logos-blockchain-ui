@@ -1,5 +1,7 @@
 #include "ClaimLedger.h"
 
+#include <algorithm>
+
 #include <QDebug>
 #include <QFile>
 #include <QJsonArray>
@@ -372,6 +374,23 @@ int ClaimLedger::pendingCount(Kind kind, quint64 libSlot) const
             ++count;
     }
     return count;
+}
+
+QString ClaimLedger::perDay(Kind kind, quint64 nowSlot, quint64 slotsPerDay, quint64 maxDays) const
+{
+    if (slotsPerDay == 0 || maxDays == 0)
+        return QStringLiteral("0");
+    quint64 first = nowSlot;
+    for (const Record& record : m_records)
+        if (record.kind == kind)
+            first = std::min(first, record.slot);
+    const quint64 span = std::clamp(nowSlot - first, slotsPerDay, slotsPerDay * maxDays);
+    const quint64 from = nowSlot > span ? nowSlot - span : 0;
+    double total = 0;
+    for (const Record& record : m_records)
+        if (record.kind == kind && record.slot >= from && isDecimal(record.value))
+            total += record.value.toDouble();
+    return QString::number(total * double(slotsPerDay) / double(span), 'f', 0);
 }
 
 QString ClaimLedger::confirmedTotal(Kind kind, quint64 libSlot) const

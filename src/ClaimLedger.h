@@ -103,6 +103,9 @@ public:
     // pending" control has anything to offer.
     [[nodiscard]] int pendingCount(Kind kind, quint64 libSlot) const;
     [[nodiscard]] QString confirmedTotal(Kind kind, quint64 libSlot) const;
+    // The average a day, in Lepta, over the days since the first claim: at least one,
+    // at most maxDays. Claims not final yet included.
+    [[nodiscard]] QString perDay(Kind kind, quint64 nowSlot, quint64 slotsPerDay, quint64 maxDays) const;
 
     [[nodiscard]] const QVector<Pending>& pending() const { return m_pending; }
     void setPending(QVector<Pending> pending) { m_pending = std::move(pending); }

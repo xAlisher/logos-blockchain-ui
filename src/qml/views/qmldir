@@ -4,8 +4,6 @@ TransferView 1.0 TransferView.qml
 LeaderRewardsView 1.0 LeaderRewardsView.qml
 ExplorerView 1.0 ExplorerView.qml
 PowConfigView 1.0 PowConfigView.qml
-PowAutoClaimTargets 1.0 PowAutoClaimTargets.qml
-AutoClaimSetupDialog 1.0 AutoClaimSetupDialog.qml
 MiningView 1.0 MiningView.qml
 singleton OnboardingText 1.0 OnboardingText.qml
 OnboardingFlow 1.0 OnboardingFlow.qml
@@ -21,3 +19,5 @@ WalletView 1.0 WalletView.qml
 NodeDashboardView 1.0 NodeDashboardView.qml
 NodeSettingsView 1.0 NodeSettingsView.qml
 InfoSections 1.0 InfoSections.qml
+MiningController 1.0 MiningController.qml
+MiningPlanPanel 1.0 MiningPlanPanel.qml
